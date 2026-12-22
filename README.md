@@ -48,6 +48,13 @@ Dependencies: `device-tree-compiler`, `cpp`, `zstd`, `cpio`, `kmod`, `openssl`, 
 
 # Debug build (with a007-debug-dump & boot snapshot)
 ./scripts/build-all.sh --profile dev
+
+# 100% offline build using local cache + locally compiled kernel tree (zero internet!)
+./scripts/build-kernel.sh /path/to/linux-msm8226 build/local-kernel
+./scripts/build-all.sh --profile dev --offline --kernel-dir build/local-kernel
+
+# Or offline with a local prebuilt kernel .apk
+./scripts/build-all.sh --profile dev --offline --kernel-apk /path/to/linux-postmarketos-qcom-msm8226.apk
 ```
 
 Outputs are generated in `out/` along with `SHA256SUMS.txt`.
