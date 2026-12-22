@@ -31,23 +31,31 @@ jobs:
     name: Build Dev (Debug Mode ON)
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout dev branch
+      - name: Checkout dev branch (with kernel submodule)
         uses: actions/checkout@v4
         with:
           ref: dev
+          submodules: true
+          fetch-depth: 1
 
-      - name: Install build dependencies
+      - name: Install ARMv7 cross-compile & build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y device-tree-compiler zstd cpio kmod openssl python3 gcc
+          sudo apt-get install -y gcc-arm-linux-gnueabihf bc bison flex libssl-dev libelf-dev device-tree-compiler zstd cpio kmod openssl python3 gcc
 
-      - name: Cache downloaded Alpine/pmOS packages
+      - name: Cache source-built ARMv7 kernel
+        uses: actions/cache@v4
+        with:
+          path: build/local-kernel
+          key: zb501kl-kernel-v1-${{ hashFiles('.gitmodules', 'kernel/configs/**', 'kernel/patches/**') }}
+
+      - name: Cache downloaded Alpine userspace APKs
         uses: actions/cache@v4
         with:
           path: build/cache
-          key: zb501kl-pkg-cache-v1-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
+          key: zb501kl-pkg-cache-v2-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
           restore-keys: |
-            zb501kl-pkg-cache-v1-
+            zb501kl-pkg-cache-v2-
 
       - name: Run build-all.sh (profile=dev)
         env:

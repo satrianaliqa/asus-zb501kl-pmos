@@ -48,7 +48,7 @@ echo "=== Building ASUS ZB501KL (profile=$BUILD_PROFILE, debug=$DEBUG_MODE, offl
 # 1. Build DTB
 "$REPO_ROOT/scripts/build-dtb.sh" "$OUT_DIR"
 
-# 2. Fetch or use offline cached kernel APK, Alpine minirootfs, and APKs
+# 2. Fetch or use offline cached Alpine minirootfs & userspace APKs (kernel is built from source!)
 if [ "$OFFLINE" = "1" ]; then
 	echo "Offline mode: using local cache at $CACHE (zero network calls)"
 	MINIROOTFS="$(ls "$CACHE"/alpine-minirootfs-*-armv7.tar.gz 2>/dev/null | head -n 1 || true)"
@@ -62,50 +62,43 @@ if [ "$OFFLINE" = "1" ]; then
 		echo "ERROR: No cached .apk files found in $CACHE/apks/" >&2
 		exit 1
 	fi
-	if [ -z "$KERNEL_DIR_OVERRIDE" ] && [ -z "$KERNEL_APK_OVERRIDE" ]; then
-		KERNEL_APK="$(ls "$CACHE"/linux-postmarketos-qcom-msm8226-*.apk 2>/dev/null | head -n 1 || true)"
-		if [ -z "$KERNEL_APK" ]; then
-			echo "ERROR: No kernel APK in $CACHE (pass --kernel-dir or --kernel-apk)" >&2
-			exit 1
-		fi
-	fi
 else
 	FETCH_ARGS="--cache-dir $CACHE"
 	[ "$REFRESH_INDEX" = "1" ] && FETCH_ARGS="$FETCH_ARGS --refresh-index"
 	python3 "$REPO_ROOT/scripts/fetch-packages.py" $FETCH_ARGS
 	MINIROOTFS="$(cat "$CACHE/minirootfs-path.txt")"
-	KERNEL_APK="$(cat "$CACHE/kernel-apk-path.txt")"
 	APK_LIST="$CACHE/apks-manifest.txt"
 fi
 
-# 3. Prepare kernel binary + modules (local --kernel-dir, --kernel-apk, or cached APK)
-if [ -n "$KERNEL_DIR_OVERRIDE" ]; then
-	echo "Using local kernel directory: $KERNEL_DIR_OVERRIDE"
-	if [ -f "$KERNEL_DIR_OVERRIDE/boot/vmlinuz" ]; then
-		VMLINUZ="$KERNEL_DIR_OVERRIDE/boot/vmlinuz"
-	elif [ -f "$KERNEL_DIR_OVERRIDE/arch/arm/boot/zImage" ]; then
-		VMLINUZ="$KERNEL_DIR_OVERRIDE/arch/arm/boot/zImage"
-	else
-		echo "ERROR: Could not find boot/vmlinuz or arch/arm/boot/zImage in $KERNEL_DIR_OVERRIDE" >&2
-		exit 1
+# 3. Prepare kernel binary + modules (default: build from source in kernel/linux!)
+if [ -n "$KERNEL_APK_OVERRIDE" ]; then
+	echo "Using local kernel APK override: $KERNEL_APK_OVERRIDE"
+	tar -xzf "$KERNEL_APK_OVERRIDE" -C "$WORK/kernel" 2>/dev/null || true
+	KVER="$(ls "$WORK/kernel/usr/lib/modules" | head -n 1)"
+else
+	KDIR="${KERNEL_DIR_OVERRIDE:-$REPO_ROOT/build/local-kernel}"
+	if [ ! -f "$KDIR/boot/vmlinuz" ] && [ ! -f "$KDIR/arch/arm/boot/zImage" ]; then
+		echo "No staged kernel at $KDIR — compiling from source (kernel/linux)..."
+		"$REPO_ROOT/scripts/build-kernel.sh" "$REPO_ROOT/kernel/linux" "$KDIR"
 	fi
-	if [ -d "$KERNEL_DIR_OVERRIDE/usr/lib/modules" ]; then
-		MOD_ROOT="$KERNEL_DIR_OVERRIDE/usr/lib/modules"
-	elif [ -d "$KERNEL_DIR_OVERRIDE/lib/modules" ]; then
-		MOD_ROOT="$KERNEL_DIR_OVERRIDE/lib/modules"
+	echo "Using source-built kernel directory: $KDIR"
+	if [ -f "$KDIR/boot/vmlinuz" ]; then
+		VMLINUZ="$KDIR/boot/vmlinuz"
 	else
-		echo "ERROR: Could not find modules directory in $KERNEL_DIR_OVERRIDE" >&2
+		VMLINUZ="$KDIR/arch/arm/boot/zImage"
+	fi
+	if [ -d "$KDIR/usr/lib/modules" ]; then
+		MOD_ROOT="$KDIR/usr/lib/modules"
+	elif [ -d "$KDIR/lib/modules" ]; then
+		MOD_ROOT="$KDIR/lib/modules"
+	else
+		echo "ERROR: Could not find modules directory in $KDIR" >&2
 		exit 1
 	fi
 	KVER="$(ls "$MOD_ROOT" | head -n 1)"
 	mkdir -p "$WORK/kernel/boot" "$WORK/kernel/usr/lib/modules"
 	cp -f "$VMLINUZ" "$WORK/kernel/boot/vmlinuz"
 	cp -a "$MOD_ROOT/$KVER" "$WORK/kernel/usr/lib/modules/"
-else
-	[ -n "$KERNEL_APK_OVERRIDE" ] && KERNEL_APK="$KERNEL_APK_OVERRIDE"
-	echo "Using kernel APK: $KERNEL_APK"
-	tar -xzf "$KERNEL_APK" -C "$WORK/kernel" 2>/dev/null || true
-	KVER="$(ls "$WORK/kernel/usr/lib/modules" | head -n 1)"
 fi
 echo "Kernel version: $KVER"
 
