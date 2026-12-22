@@ -195,13 +195,13 @@
 	pinctrl-0 = <&led_mpp4_default>, <&led_mpp6_default>;
 	pinctrl-names = "default";
 
-	/* Route LPG ch0 (led@1, green) -> DTEST1, LPG ch5 (led@6, red) -> DTEST2 */
-	qcom,dtest = <1 1>,
+	/* Route LPG ch0 (led@1, green) -> DTEST1 (flag 2), LPG ch5 (led@6, red) -> DTEST2 (flag 2) */
+	qcom,dtest = <1 2>,
 		     <0 0>,
 		     <0 0>,
 		     <0 0>,
 		     <0 0>,
-		     <2 1>;
+		     <2 2>;
 
 	status = "okay";
 
