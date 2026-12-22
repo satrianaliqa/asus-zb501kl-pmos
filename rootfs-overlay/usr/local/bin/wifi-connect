@@ -1,0 +1,22 @@
+#!/bin/sh
+if [ $# -lt 2 ]; then
+	echo "Usage: wifi-connect <SSID> <PASSWORD>"
+	exit 1
+fi
+SSID="$1"
+PSK="$2"
+killall wpa_supplicant dhcpcd 2>/dev/null || true
+cat > /tmp/wpa.conf <<EOF
+ctrl_interface=/var/run/wpa_supplicant
+network={
+	ssid="$SSID"
+	psk="$PSK"
+}
+EOF
+mkdir -p /var/run/wpa_supplicant /var/db/dhcpcd
+WIFI_POWER_SAVE=off
+[ -f /etc/a007.conf ] && . /etc/a007.conf
+iw dev wlan0 set power_save "${WIFI_POWER_SAVE:-off}" 2>/dev/null || true
+wpa_supplicant -B -i wlan0 -c /tmp/wpa.conf && sleep 5 && dhcpcd -4 -t 15 wlan0
+iw dev wlan0 set power_save "${WIFI_POWER_SAVE:-off}" 2>/dev/null || true
+iw dev wlan0 link

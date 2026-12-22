@@ -1,0 +1,89 @@
+name: CI-Build Dev
+
+on:
+  workflow_dispatch:
+    inputs:
+      extra_cmdline:
+        description: "Extra kernel cmdline flags (optional, e.g. debug flags)"
+        required: false
+        default: ""
+        type: string
+      build_rootfs:
+        description: "Build full dev rootfs tarball"
+        required: false
+        default: true
+        type: boolean
+      refresh_index:
+        description: "Force refresh Alpine/postmarketOS APKINDEX cache"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-build-dev
+  cancel-in-progress: true
+
+jobs:
+  build-dev:
+    name: Build Dev (Debug Mode ON)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout dev branch
+        uses: actions/checkout@v4
+        with:
+          ref: dev
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler zstd cpio kmod openssl python3 gcc
+
+      - name: Cache downloaded Alpine/pmOS packages
+        uses: actions/cache@v4
+        with:
+          path: build/cache
+          key: zb501kl-pkg-cache-v1-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
+          restore-keys: |
+            zb501kl-pkg-cache-v1-
+
+      - name: Run build-all.sh (profile=dev)
+        env:
+          EXTRA_CMDLINE: ${{ inputs.extra_cmdline }}
+          BUILD_ROOTFS: ${{ inputs.build_rootfs }}
+          REFRESH_INDEX: ${{ inputs.refresh_index }}
+        run: |
+          chmod +x scripts/*.sh scripts/*.py
+          ARGS="--profile dev --out-dir out"
+          if [ -n "$EXTRA_CMDLINE" ]; then
+            ARGS="$ARGS --extra-cmdline \"$EXTRA_CMDLINE\""
+          fi
+          if [ "$BUILD_ROOTFS" != "true" ]; then
+            ARGS="$ARGS --no-rootfs"
+          fi
+          if [ "$REFRESH_INDEX" = "true" ]; then
+            ARGS="$ARGS --refresh-index"
+          fi
+          eval "./scripts/build-all.sh $ARGS"
+
+      - name: Verify dev build outputs
+        run: |
+          ls -lh out/
+          test -s out/qcom-msm8928-asus-zb501kl.dtb
+          test -s out/boot-zb501kl-dev.img
+          test -s out/SHA256SUMS.txt
+          cat out/SHA256SUMS.txt
+
+      - name: Upload dev artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zb501kl-dev-build-${{ github.sha }}
+          path: |
+            out/qcom-msm8928-asus-zb501kl.dtb
+            out/boot-zb501kl-dev.img
+            out/initramfs-zb501kl-dev.cpio.gz
+            out/zb501kl-rootfs-dev.tar.gz
+            out/SHA256SUMS.txt
+          retention-days: 14

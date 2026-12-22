@@ -1,0 +1,97 @@
+name: CI-Build Main
+
+on:
+  workflow_run:
+    workflows: ["CI-Sync dev to main"]
+    types: [completed]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish/update GitHub release 'latest-prod'"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-build-main
+  cancel-in-progress: false
+
+jobs:
+  build-main:
+    name: Build Main (Clean Production)
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Verify main branch is clean (no dev-only dirs)
+        run: |
+          test ! -e bug-report
+          test ! -e research
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler zstd cpio kmod openssl python3 gcc
+
+      - name: Cache downloaded Alpine/pmOS packages
+        uses: actions/cache@v4
+        with:
+          path: build/cache
+          key: zb501kl-pkg-cache-v1-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
+          restore-keys: |
+            zb501kl-pkg-cache-v1-
+
+      - name: Run build-all.sh (profile=prod)
+        run: |
+          chmod +x scripts/*.sh scripts/*.py
+          ./scripts/build-all.sh --profile prod --out-dir out
+
+      - name: Verify prod outputs (no debug dumper included)
+        run: |
+          ls -lh out/
+          test -s out/qcom-msm8928-asus-zb501kl.dtb
+          test -s out/boot-zb501kl-prod.img
+          test -s out/zb501kl-rootfs-prod.tar.gz
+          test -s out/SHA256SUMS.txt
+          if tar -tzf out/zb501kl-rootfs-prod.tar.gz | grep -q 'a007-debug-dump'; then
+            echo "ERROR: a007-debug-dump leaked into production rootfs!" >&2
+            exit 1
+          fi
+          cat out/SHA256SUMS.txt
+
+      - name: Upload production artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zb501kl-prod-build-${{ github.sha }}
+          path: |
+            out/qcom-msm8928-asus-zb501kl.dtb
+            out/boot-zb501kl-prod.img
+            out/initramfs-zb501kl-prod.cpio.gz
+            out/zb501kl-rootfs-prod.tar.gz
+            out/SHA256SUMS.txt
+          retention-days: 90
+
+      - name: Publish rolling release (optional manual trigger)
+        if: github.event_name == 'workflow_dispatch' && inputs.create_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete latest-prod -y 2>/dev/null || true
+          gh release create latest-prod \
+            out/qcom-msm8928-asus-zb501kl.dtb \
+            out/boot-zb501kl-prod.img \
+            out/initramfs-zb501kl-prod.cpio.gz \
+            out/zb501kl-rootfs-prod.tar.gz \
+            out/SHA256SUMS.txt \
+            --target main \
+            --title "ASUS ZB501KL Mainline Linux (Latest Production)" \
+            --notes "Automated production build from main (BUILD_PROFILE=prod, DEBUG_MODE=0)."

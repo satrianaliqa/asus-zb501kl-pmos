@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * Device Tree for ASUS ZenFone Live (ZB501KL / ASUS_A007)
+ * SoC: Qualcomm Snapdragon 400 MSM8928 (msm8226 family, 32-bit ARMv7)
+ * PMIC: Qualcomm PM8226
+ * Headless postmarketOS bring-up DTS (derived from stock dtb_2.dtb PR board
+ * and mainline qcom-msm8926-htc-memul / qcom-msm8926-motorola-peregrine).
+ */
+
+/dts-v1/;
+
+#include "msm8926.dtsi"
+#include "pm8226.dtsi"
+#include <dt-bindings/leds/common.h>
+
+/delete-node/ &adsp_region;
+/delete-node/ &mba_region;
+/delete-node/ &mpss_region;
+/delete-node/ &smem_region;
+/delete-node/ &wcnss_region;
+
+/ {
+	model = "ASUS ZenFone Live (ZB501KL)";
+	compatible = "asus,zb501kl", "qcom,msm8926", "qcom,msm8226";
+	chassis-type = "handset";
+
+	/* Stock LK/aboot matching IDs covering ALL ZB501KL revisions: SR (0x28), SR2 (0x29), PR (0x2a) */
+	qcom,msm-id = <0xc8 0x00 0xe0 0x00 0xc8 0x10001 0xe0 0x10001>;
+	qcom,board-id = <0x08 0x00 0x08 0x28 0x08 0x29 0x08 0x2a>;
+
+	aliases {
+		mmc0 = &sdhc_1; /* SDC1 eMMC slot */
+		mmc1 = &sdhc_2; /* SDC2 SD card slot */
+		serial0 = &blsp1_uart2;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-volume-up {
+			label = "Volume Up";
+			gpios = <&tlmm 106 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* Exact memblock-remove hole 0x08000000 size 0x7500000 */
+		mpss_region: mpss@8000000 {
+			reg = <0x08000000 0x5100000>;
+			no-map;
+			status = "disabled";
+		};
+
+		mba_region: mba@d100000 {
+			reg = <0x0d100000 0x100000>;
+			no-map;
+			status = "disabled";
+		};
+
+		wcnss_region: wcnss@d200000 {
+			/* Full 10 MiB hole matching qcom-msm8226.dtsi & stock 0x08000000+0x7500000 */
+			reg = <0x0d200000 0xa00000>;
+			no-map;
+		};
+
+		adsp_region: adsp@dc00000 {
+			reg = <0x0dc00000 0x1900000>;
+			no-map;
+		};
+
+		/* Exact memblock-remove hole 0x0fa00000 size 0x500000 */
+		smem_region: smem@fa00000 {
+			reg = <0x0fa00000 0x100000>;
+			no-map;
+		};
+
+		reserved_smem_tail@fb00000 {
+			reg = <0x0fb00000 0x400000>;
+			no-map;
+		};
+
+		/* Re-use stock qcom,asusdebug region (0x1ff00000, 3 MiB) for pstore/ramoops */
+		ramoops@1ff00000 {
+			compatible = "ramoops";
+			reg = <0x1ff00000 0x300000>;
+			record-size = <0x40000>;
+			console-size = <0x100000>;
+			pmsg-size = <0x40000>;
+			ecc-size = <0>;
+		};
+	};
+};
+
+&blsp1_i2c3 {
+	/* Stock i2c@f9925000: liteon,ltr553@23, rt4532@22, as358a@3e, flash@37, nfc@0e */
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&blsp1_i2c5 {
+	/* Stock i2c@f9927000: goodix,gt915l@14 touchscreen */
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+&blsp1_uart2 {
+	status = "okay";
+};
+
+&cpu0 {
+	clock-frequency = <787200000>;
+};
+
+&cpu1 {
+	clock-frequency = <787200000>;
+};
+
+&cpu2 {
+	clock-frequency = <787200000>;
+};
+
+&cpu3 {
+	clock-frequency = <787200000>;
+};
+
+/*
+ * Headless Adreno A305 GPU (&mdss / &gpu) stays disabled on the prebuilt
+ * linux-postmarketos-qcom-msm8226 kernel (# CONFIG_MSM_IOMMU / # CONFIG_QCOM_IOMMU):
+ * a3xx_gpu_init fails with "No memory protection without IOMMU" (-ENXIO) and
+ * leaves oxili_cx power domain stuck "on" at idle.
+ * Re-enable only with an IOMMU-enabled kernel or msm.allow_vram_carveout=1 testing.
+ */
+
+&pm8226_vadc {
+	channel@0 {
+		reg = <VADC_USBIN>;
+		qcom,pre-scaling = <1 20>;
+		label = "usb_in";
+	};
+
+	channel@2 {
+		reg = <VADC_VCHG_SNS>;
+		qcom,pre-scaling = <1 6>;
+		label = "vchg_sns";
+	};
+
+	channel@6 {
+		reg = <VADC_VBAT_SNS>;
+		qcom,pre-scaling = <1 3>;
+		label = "vbat_sns";
+	};
+
+	channel@30 {
+		reg = <VADC_LR_MUX1_BAT_THERM>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "batt_therm";
+	};
+
+	channel@31 {
+		reg = <VADC_LR_MUX2_BAT_ID>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "batt_id";
+	};
+
+	channel@b2 {
+		reg = <VADC_LR_MUX3_PU2_XO_THERM>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "xo_therm";
+	};
+};
+
+&pm8226_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
+
+&pm8226_vib {
+	status = "okay";
+};
+
+&pm8226_lpg {
+	pinctrl-0 = <&led_mpp4_default>, <&led_mpp6_default>;
+	pinctrl-names = "default";
+
+	/* Route LPG ch0 (led@1, green) -> DTEST1, LPG ch5 (led@6, red) -> DTEST2 */
+	qcom,dtest = <1 1>,
+		     <0 0>,
+		     <0 0>,
+		     <0 0>,
+		     <0 0>,
+		     <2 1>;
+
+	status = "okay";
+
+	/* MPP4 -> dtest1 -> PWM0 -> green indicator LED */
+	led@1 {
+		reg = <1>;
+		color = <LED_COLOR_ID_GREEN>;
+		function = LED_FUNCTION_INDICATOR;
+	};
+
+	/* MPP6 -> dtest2 -> PWM5 -> red indicator LED */
+	led@6 {
+		reg = <6>;
+		color = <LED_COLOR_ID_RED>;
+		function = LED_FUNCTION_INDICATOR;
+	};
+};
+
+&pm8226_mpps {
+	led_mpp4_default: led-mpp4-default-state {
+		pins = "mpp4";
+		function = "sink";
+		output-low;
+		qcom,dtest = <1>;
+		drive-strength = <5>; /* ~30 mA (matches stock 0x1e) */
+	};
+
+	led_mpp6_default: led-mpp6-default-state {
+		pins = "mpp6";
+		function = "sink";
+		output-low;
+		qcom,dtest = <2>; /* PMIC_MPP_SELECTOR_DTEST_FIRST=4, (4+2-1)<<1 = 0x0a */
+		drive-strength = <1>; /* ~10 mA */
+	};
+};
+
+&rpm_requests {
+	regulators {
+		compatible = "qcom,rpm-pm8226-regulators";
+
+		pm8226_s3: s3 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1300000>;
+		};
+
+		pm8226_s4: s4 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2200000>;
+		};
+
+		pm8226_s5: s5 {
+			regulator-min-microvolt = <1150000>;
+			regulator-max-microvolt = <1150000>;
+		};
+
+		pm8226_l1: l1 {
+			regulator-min-microvolt = <1225000>;
+			regulator-max-microvolt = <1225000>;
+		};
+
+		pm8226_l2: l2 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pm8226_l3: l3 {
+			regulator-min-microvolt = <750000>;
+			regulator-max-microvolt = <1337500>;
+		};
+
+		pm8226_l4: l4 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pm8226_l5: l5 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+		};
+
+		pm8226_l6: l6 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-allow-set-load;
+		};
+
+		pm8226_l7: l7 {
+			regulator-min-microvolt = <1850000>;
+			regulator-max-microvolt = <1850000>;
+		};
+
+		pm8226_l8: l8 {
+			/* vdd_pronto_pll-supply in stock_dtb2.dts (0x24) & VDD_PLL2 on MSM8226 */
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-always-on;
+		};
+
+		pm8226_l9: l9 {
+			regulator-min-microvolt = <2050000>;
+			regulator-max-microvolt = <2050000>;
+		};
+
+		pm8226_l10: l10 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pm8226_l12: l12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pm8226_l14: l14 {
+			regulator-min-microvolt = <2750000>;
+			regulator-max-microvolt = <2750000>;
+		};
+
+		pm8226_l15: l15 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+
+		pm8226_l16: l16 {
+			/* Match live Android 6 8226_l16 = 3.0V (prevent 3.3V spike on WCN3620 PA) */
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3000000>;
+		};
+
+		pm8226_l17: l17 {
+			/* Mainline sdhci_set_power_noreg rejects 3.1V (0x13); use 2.95V like peregrine/memul */
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+		};
+
+		pm8226_l18: l18 {
+			regulator-min-microvolt = <2950000>;
+			regulator-max-microvolt = <2950000>;
+		};
+
+		pm8226_l19: l19 {
+			regulator-min-microvolt = <2850000>;
+			regulator-max-microvolt = <2850000>;
+		};
+
+		pm8226_l20: l20 {
+			regulator-min-microvolt = <3075000>;
+			regulator-max-microvolt = <3075000>;
+		};
+
+		pm8226_l21: l21 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-allow-set-load;
+		};
+
+		pm8226_l22: l22 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2950000>;
+		};
+
+		pm8226_l23: l23 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2950000>;
+		};
+
+		pm8226_l24: l24 {
+			regulator-min-microvolt = <1300000>;
+			regulator-max-microvolt = <1350000>;
+		};
+
+		pm8226_l25: l25 {
+			regulator-min-microvolt = <1775000>;
+			regulator-max-microvolt = <2125000>;
+		};
+
+		pm8226_l26: l26 {
+			regulator-min-microvolt = <1100000>;
+			regulator-max-microvolt = <1100000>;
+		};
+
+		pm8226_l27: l27 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		pm8226_l28: l28 {
+			regulator-min-microvolt = <2850000>;
+			regulator-max-microvolt = <2850000>;
+		};
+
+		pm8226_lvs1: lvs1 {
+			regulator-always-on;
+		};
+	};
+};
+
+&pronto {
+	firmware-name = "qcom/msm8926/zb501kl/wcnss.mdt";
+
+	vddmx-supply = <&pm8226_l3>;
+	vddpx-supply = <&pm8226_l6>;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&wcnss_pin_a>;
+
+	status = "okay";
+
+	iris {
+		/* ZB501KL (MSM8928) is 2.4 GHz single-band WCN3620 (19.2 MHz XO) */
+		compatible = "qcom,wcn3620";
+		vddxo-supply = <&pm8226_l10>;
+		vddrfa-supply = <&pm8226_l24>;
+		vddpa-supply = <&pm8226_l16>;
+		vdddig-supply = <&pm8226_l24>;
+	};
+
+	smd-edge {
+		wcnss {
+			status = "okay";
+		};
+	};
+};
+
+&sdhc_1 {
+	vmmc-supply = <&pm8226_l17>;
+	vqmmc-supply = <&pm8226_l6>;
+
+	bus-width = <8>;
+	non-removable;
+
+	status = "okay";
+};
+
+&sdhc_2 {
+	vmmc-supply = <&pm8226_l18>;
+	vqmmc-supply = <&pm8226_l21>;
+
+	bus-width = <4>;
+	cd-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdhc2_default_state &sdhc2_cd_default>;
+
+	status = "okay";
+};
+
+&smbb {
+	/* Verified from stock_dtb2.dts: Hydra 2650mAh 4.38V (safe cap 4.35V / 1.5A) */
+	qcom,fast-charge-safe-current = <1500000>;
+	qcom,fast-charge-current-limit = <1500000>;
+	qcom,fast-charge-safe-voltage = <4350000>;
+	qcom,fast-charge-high-threshold-voltage = <4350000>;
+	/* Keep auto-recharge safely below 3.70V float cap to prevent chg-done/chg-fast IRQ storms */
+	qcom,auto-recharge-threshold-voltage = <3500000>;
+	qcom,minimum-input-voltage = <4300000>;
+
+	status = "okay";
+};
+
+&tlmm {
+	/* Headless LCD power-off hogs (remove both hogs if enabling DSI panel) */
+	lcd-bl-en-off-hog {
+		gpio-hog;
+		gpios = <5 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "lcd-bl-en-off";
+	};
+
+	lcd-reset-off-hog {
+		gpio-hog;
+		gpios = <25 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "lcd-reset-off";
+	};
+
+	sdhc2_cd_default: sdhc2-cd-default-state {
+		pins = "gpio38";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	wcnss_pin_a: wcnss-pin-active-state {
+		pins = "gpio40", "gpio41", "gpio42", "gpio43", "gpio44";
+		function = "wlan";
+		drive-strength = <6>;
+		bias-pull-down;
+	};
+};
+
+&usb {
+	extcon = <&smbb>;
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&usb_hs_phy {
+	extcon = <&smbb>;
+	v1p8-supply = <&pm8226_l10>;
+	v3p3-supply = <&pm8226_l20>;
+};

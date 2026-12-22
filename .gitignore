@@ -1,0 +1,32 @@
+# Build outputs & cache
+build/
+out/
+*.img
+*.dtb
+*.cpio.gz
+*.tar.gz
+*.apk
+*.bak
+__pycache__/
+*.pyc
+.DS_Store
+
+# Proprietary device firmware (never commit)
+*.fw
+*.mdt
+*.b00
+*.b01
+*.b02
+*.b04
+*.b06
+*.b07
+*.b08
+*.b09
+WCNSS_*
+
+# Personal credentials / local configs
+etc/wifi.conf
+rootfs-overlay/etc/wifi.conf
+*.key
+id_rsa*
+id_ed25519*

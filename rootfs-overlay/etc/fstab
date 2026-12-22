@@ -1,0 +1,9 @@
+LABEL=pmos_root  /            ext4  defaults,noatime,commit=60,errors=remount-ro  0 1
+proc             /proc        proc  defaults                            0 0
+sysfs            /sys         sysfs defaults                            0 0
+devpts           /dev/pts     devpts defaults,gid=5,mode=620            0 0
+tmpfs            /run         tmpfs defaults,mode=0755                  0 0
+tmpfs            /tmp         tmpfs defaults,mode=1777                  0 0
+configfs         /sys/kernel/config configfs defaults                   0 0
+pstore           /sys/fs/pstore pstore defaults                         0 0
+debugfs          /sys/kernel/debug debugfs defaults                     0 0

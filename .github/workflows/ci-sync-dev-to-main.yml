@@ -1,0 +1,97 @@
+name: CI-Sync dev to main
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_message:
+        description: "Commit message on main"
+        required: false
+        default: "sync: promote verified dev changes to main"
+        type: string
+      release_tag:
+        description: "Optional git tag to create on main (e.g. v1.0.0)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ci-sync-dev-to-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Validate & Sync dev -> main (Strip Dev Bloat)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Install validation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y device-tree-compiler gcc
+
+      - name: Configure git bot identity
+        run: |
+          git config user.name "satrianaliqa"
+          git config user.email "satrianaliqa0805@gmail.com"
+
+      - name: Sync origin/dev into main (strip bug-report/ and research/)
+        run: |
+          git fetch origin dev main
+          git checkout main
+          git reset --hard origin/main
+          git merge --no-commit --no-ff -s ours origin/dev || true
+          git read-tree --reset -u origin/dev
+          git rm -rf --ignore-unmatch bug-report research
+
+      - name: Pre-promotion gate (DTS compile, shell syntax, secret/blob guard)
+        run: |
+          set -eu
+          # 1. Verify dev-only directories are absent
+          test ! -e bug-report
+          test ! -e research
+
+          # 2. Verify DTS compiles cleanly
+          chmod +x scripts/*.sh scripts/*.py
+          ./scripts/build-dtb.sh /tmp/ci-gate-dtb
+
+          # 3. Verify shell syntax on all scripts & overlays
+          for f in initramfs-overlay/init rootfs-overlay/sbin/init rootfs-overlay/usr/local/bin/* scripts/*.sh; do
+            echo "Checking syntax: $f"
+            sh -n "$f"
+          done
+
+          # 4. Guard against proprietary blobs or real credentials
+          BAD=$(git ls-files | grep -E '\.(fw|mdt|b0[0-9]|img|apk|dtb)$|WCNSS_|wifi\.conf$' || true)
+          if [ -n "$BAD" ]; then
+            echo "ERROR: Forbidden binary/proprietary files staged:" >&2
+            echo "$BAD" >&2
+            exit 1
+          fi
+          rm -rf /tmp/ci-gate-dtb
+
+      - name: Commit & push main (if changed)
+        env:
+          COMMIT_MSG: ${{ inputs.commit_message }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -eu
+          if git diff --cached --quiet; then
+            echo "main is already identical to filtered dev (no changes to commit)."
+            git reset --merge || true
+            exit 0
+          fi
+          git commit -m "$COMMIT_MSG"
+          git push origin main
+          if [ -n "$RELEASE_TAG" ]; then
+            git tag -a "$RELEASE_TAG" -m "$COMMIT_MSG"
+            git push origin "$RELEASE_TAG"
+          fi
+          echo "Successfully synced dev -> main (CI-Build Main will start automatically)."

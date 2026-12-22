@@ -1,0 +1,75 @@
+#!/bin/sh
+# Minimal unbrickable switch-root initramfs for ASUS ZB501KL (A007)
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /sysroot /dev/pts /run /tmp /sys/kernel/config /sys/fs/pstore
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /run
+mount -t tmpfs tmpfs /tmp
+mount -t configfs none /sys/kernel/config 2>/dev/null || true
+mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+
+echo "[initramfs] Waiting for eMMC /dev/mmcblk0p40..." > /dev/kmsg
+i=0
+while [ $i -lt 30 ]; do
+	[ -b /dev/mmcblk0p40 ] && break
+	sleep 0.2
+	i=$((i + 1))
+done
+
+if [ -b /dev/mmcblk0p40 ]; then
+	mount -t ext4 -o rw,noatime,commit=60 /dev/mmcblk0p40 /sysroot 2>/dev/kmsg || true
+	if [ -x /sysroot/sbin/init ]; then
+		echo "[initramfs] Switching root to /dev/mmcblk0p40 (/sbin/init)..." > /dev/kmsg
+		umount /sys/fs/pstore /sys/kernel/config /tmp /run /dev/pts 2>/dev/null || true
+		mount --move /proc /sysroot/proc
+		mount --move /sys /sysroot/sys
+		mount --move /dev /sysroot/dev
+		exec switch_root /sysroot /sbin/init
+	fi
+	echo "[initramfs] /sysroot/sbin/init missing! RESCUE mode..." > /dev/kmsg
+	umount /sysroot 2>/dev/null || true
+else
+	echo "[initramfs] /dev/mmcblk0p40 not found! RESCUE mode..." > /dev/kmsg
+fi
+
+# === RESCUE SHELL IN RAM ===
+MODDIR=/lib/modules/6.16.12
+for m in libcomposite.ko u_ether.ko usb_f_rndis.ko u_serial.ko usb_f_acm.ko led-class-multicolor.ko leds-qcom-lpg.ko; do
+	[ -f "$MODDIR/$m" ] && insmod "$MODDIR/$m" 2>/dev/null || true
+done
+echo 255 > /sys/class/leds/red:indicator/brightness 2>/dev/null || true
+UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+if [ -n "$UDC" ]; then
+	G=/sys/kernel/config/usb_gadget/g1
+	mkdir -p "$G" && cd "$G"
+	echo 0x1d6b > idVendor; echo 0x0104 > idProduct
+	echo 0x0100 > bcdDevice; echo 0x0200 > bcdUSB
+	echo 0xef > bDeviceClass; echo 0x02 > bDeviceSubClass; echo 0x01 > bDeviceProtocol
+	mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/rndis.usb0 functions/acm.usb0
+	echo "rescue" > strings/0x409/serialnumber
+	echo "ASUS" > strings/0x409/manufacturer
+	echo "ZB501KL RESCUE" > strings/0x409/product
+	echo "RNDIS+ACM" > configs/c.1/strings/0x409/configuration
+	echo "02:50:4d:4f:53:01" > functions/rndis.usb0/host_addr
+	echo "02:50:4d:4f:53:02" > functions/rndis.usb0/dev_addr
+	ln -sf functions/rndis.usb0 configs/c.1/
+	ln -sf functions/acm.usb0 configs/c.1/
+	echo "$UDC" > UDC 2>/dev/null || true
+	cd /
+fi
+sleep 1
+ifconfig lo 127.0.0.1 up 2>/dev/null || true
+ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
+command -v dnsmasq >/dev/null 2>&1 && dnsmasq --user=root --interface=usb0 --bind-interfaces --port=0 --dhcp-range=172.16.42.2,172.16.42.2,255.255.255.0,12h --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile=/run/dnsmasq.leases --pid-file=/run/dnsmasq.pid 2>/dev/null || true
+command -v dropbear >/dev/null 2>&1 && dropbear -R -E -p 22 2>/dev/null || true
+while true; do
+	if [ -c /dev/ttyGS0 ]; then
+		stty -F /dev/ttyGS0 115200 -echo -echok -echoe -echoctl -echoke onlcr 2>/dev/null || true
+		setsid sh -c 'exec /bin/sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+	fi
+	sleep 1
+done

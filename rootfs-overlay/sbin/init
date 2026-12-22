@@ -1,0 +1,259 @@
+#!/bin/sh
+# Permanent headless init for ASUS ZenFone Live (ZB501KL / ASUS_A007)
+# Native Mainline Linux 6.16.12 (msm8226-mainline) + Alpine Linux 3.25 armv7
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/bin
+
+# Ensure core virtual filesystems are mounted (switch_root moves /proc /sys /dev)
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys  || mount -t sysfs sysfs /sys
+mountpoint -q /dev  || mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mkdir -p /dev/pts /dev/shm /run /tmp /sys/kernel/config /sys/fs/pstore /sys/kernel/debug /var/run /var/db/dhcpcd /var/lib/misc /etc/dropbear /mnt/fac /mnt/extra /mnt/sdcard
+mountpoint -q /dev/pts           || mount -t devpts devpts /dev/pts
+mountpoint -q /run               || mount -t tmpfs tmpfs /run
+mountpoint -q /tmp               || mount -t tmpfs tmpfs /tmp
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config 2>/dev/null || true
+mountpoint -q /sys/fs/pstore     || mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+mountpoint -q /sys/kernel/debug  || mount -t debugfs none /sys/kernel/debug 2>/dev/null || true
+
+# Defaults (overridable via /etc/a007-build.env and /etc/a007.conf)
+BUILD_PROFILE=prod
+DEBUG_MODE=0
+USB_CHARGE_LIMIT_UA=500000
+WIFI_AUTO_CONNECT=1
+WIFI_POWER_SAVE=off
+IDLE_LED_BRIGHTNESS=32
+HOSTNAME=asus-zb501kl
+[ -f /etc/a007-build.env ] && . /etc/a007-build.env
+[ -f /etc/a007.conf ] && . /etc/a007.conf
+
+# Remount root rw cleanly with commit=60 to reduce eMMC wear
+mount -o remount,rw,noatime,commit=60 / 2>/dev/null || true
+
+LOG=/run/boot.log
+log() {
+	echo "[zb501kl] $*" | tee -a "$LOG" > /dev/kmsg 2>/dev/null || echo "[zb501kl] $*" >> "$LOG"
+}
+
+hostname "$HOSTNAME"
+echo "$HOSTNAME" > /proc/sys/kernel/hostname 2>/dev/null || true
+log "=== BOOTING PERMANENT EMMC ROOTFS (Linux $(uname -r), profile=${BUILD_PROFILE}, debug=${DEBUG_MODE}) ==="
+if [ "$DEBUG_MODE" = "1" ]; then
+	log "DEBUG_MODE=1 enabled: verbose boot tracing active"
+fi
+
+# Preserve any previous crash logs from ramoops/pstore
+if [ -d /sys/fs/pstore ] && [ -n "$(ls -A /sys/fs/pstore 2>/dev/null)" ]; then
+	mkdir -p /var/log/pstore
+	cp -a /sys/fs/pstore/* /var/log/pstore/ 2>/dev/null || true
+	log "Saved pstore crash logs to /var/log/pstore"
+fi
+
+# 1. Load core modules (idempotent; skip if already loaded by initramfs)
+MODDIR=/lib/modules/6.16.12
+load_mod() {
+	base="${1%.ko}"
+	base_us=$(echo "$base" | tr '-' '_')
+	if grep -q "^${base_us} " /proc/modules 2>/dev/null; then
+		return 0
+	fi
+	if [ -f "$MODDIR/$1" ]; then
+		insmod "$MODDIR/$1" 2>>"$LOG" || log "insmod $1 WARN"
+	fi
+}
+
+for m in libcomposite.ko u_ether.ko usb_f_rndis.ko u_serial.ko usb_f_acm.ko \
+         led-class-multicolor.ko leds-qcom-lpg.ko pm8xxx-vibrator.ko pm8941-pwrkey.ko \
+         cpufreq_dt.ko cpufreq_ondemand.ko cpufreq_powersave.ko cpufreq_conservative.ko \
+         qcom_vadc_common.ko qcom_spmi_vadc.ko qcom_spmi_iadc.ko; do
+	load_mod "$m"
+done
+
+# 1b. Optional kernel modules via modprobe (requires kmod + depmod for .ko.zst)
+if command -v modprobe >/dev/null 2>&1; then
+	for m in nf_tables nft_compat nft_ct nft_nat nft_masq \
+	         nft_reject_ipv4 nft_reject_ipv6 nft_fib_ipv4 nft_fib_ipv6; do
+		modprobe "$m" 2>/dev/null || true
+	done
+fi
+
+# 2. Safe USB charging limit (default 500 mA for laptop/PC USB ports)
+if [ -w /sys/class/power_supply/smbb-usbin/charge_control_limit ]; then
+	echo "$USB_CHARGE_LIMIT_UA" > /sys/class/power_supply/smbb-usbin/charge_control_limit 2>>"$LOG" \
+		&& log "USB charge limit -> ${USB_CHARGE_LIMIT_UA}uA"
+fi
+
+# 3. Set subtle green indicator LED (visual indicator of healthy boot)
+echo "$IDLE_LED_BRIGHTNESS" > /sys/class/leds/green:indicator/brightness 2>/dev/null || true
+echo 0 > /sys/class/leds/red:indicator/brightness 2>/dev/null || true
+
+# 4. Unique deterministic USB MAC from hardware serialno
+SERNO=$(sed -n 's/.*androidboot\.serialno=\([^ ]*\).*/\1/p' /proc/cmdline)
+[ -z "$SERNO" ] && SERNO="00000001"
+H=$(echo -n "$SERNO" | sha256sum | cut -c1-6)
+USB_HOST_MAC="02:50:$(echo "$H" | sed 's/\(..\)\(..\)\(..\)/\1:\2:\3/')"
+USB_DEV_MAC="06:50:$(echo "$H" | sed 's/\(..\)\(..\)\(..\)/\1:\2:\3/')"
+
+# 5. Composite USB Gadget: RNDIS (Linux + Windows OS desc) + ACM Serial
+UDC=""
+i=0
+while [ $i -lt 20 ]; do
+	UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$UDC" ] && break
+	sleep 0.5; i=$((i + 1))
+done
+G=/sys/kernel/config/usb_gadget/g1
+if [ -n "$UDC" ] && [ ! -d "$G" ]; then
+	mkdir -p "$G" && cd "$G"
+	echo 0x1d6b > idVendor; echo 0x0104 > idProduct
+	echo 0x0100 > bcdDevice; echo 0x0200 > bcdUSB
+	echo 0xef > bDeviceClass; echo 0x02 > bDeviceSubClass; echo 0x01 > bDeviceProtocol
+	mkdir -p strings/0x409
+	echo "$SERNO" > strings/0x409/serialnumber
+	echo "ASUS" > strings/0x409/manufacturer
+	echo "ZB501KL Linux 6.16" > strings/0x409/product
+	mkdir -p configs/c.1/strings/0x409
+	echo "RNDIS+ACM" > configs/c.1/strings/0x409/configuration
+	echo 500 > configs/c.1/MaxPower
+	mkdir -p functions/rndis.usb0
+	echo "$USB_HOST_MAC" > functions/rndis.usb0/host_addr
+	echo "$USB_DEV_MAC" > functions/rndis.usb0/dev_addr
+	echo 1 > os_desc/use
+	echo 0xcd > os_desc/b_vendor_code
+	echo "MSFT100" > os_desc/qw_sign
+	echo "RNDIS" > functions/rndis.usb0/os_desc/interface.rndis/compatible_id
+	echo "5162001" > functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id
+	ln -sf functions/rndis.usb0 configs/c.1/
+	ln -sf configs/c.1 os_desc/
+	mkdir -p functions/acm.usb0
+	ln -sf functions/acm.usb0 configs/c.1/
+	echo "$UDC" > UDC 2>>"$LOG" && log "USB gadget bound to $UDC" || log "USB bind FAIL"
+	cd /
+fi
+
+sleep 1
+ifconfig lo 127.0.0.1 up 2>/dev/null || true
+if [ -d /sys/class/net/usb0 ]; then
+	ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
+	if command -v dnsmasq >/dev/null 2>&1; then
+		dnsmasq --user=root --interface=usb0 --bind-interfaces --port=0 \
+			--dhcp-range=172.16.42.2,172.16.42.2,255.255.255.0,12h \
+			--dhcp-option=3 --dhcp-option=6 \
+			--dhcp-leasefile=/run/dnsmasq.leases \
+			--pid-file=/run/dnsmasq.pid 2>>"$LOG" \
+			&& log "dnsmasq DHCP up on usb0 (172.16.42.1 -> .2)" \
+			|| log "dnsmasq WARN"
+	fi
+fi
+
+# 6. Persistent dropbear SSH server (host keys stored in /etc/dropbear)
+if command -v dropbear >/dev/null 2>&1; then
+	dropbear -R -E -p 22 2>>"$LOG" && log "dropbear SSH up on port 22" || log "dropbear WARN"
+fi
+
+# 7. Clean ACM serial shell (fallback console)
+(
+	while true; do
+		if [ -c /dev/ttyGS0 ]; then
+			stty -F /dev/ttyGS0 115200 -echo -echok -echoe -echoctl -echoke onlcr 2>/dev/null || true
+			setsid sh -c 'exec /bin/sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+		fi
+		sleep 1
+	done
+) &
+
+# 8. Background Wi-Fi (wcn36xx) + Bluetooth (btqcomsmd) + Auto-connect + NTP
+(
+	sleep 2
+	for m in qcom_common.ko mdt_loader.ko qcom_pil_info.ko qcom_wcnss_pil.ko \
+	         rfkill.ko cfg80211.ko libarc4.ko mac80211.ko wcn36xx.ko \
+	         ecc.ko ecdh_generic.ko bluetooth.ko btqca.ko btqcomsmd.ko; do
+		load_mod "$m"
+	done
+	j=0
+	while [ $j -lt 20 ]; do
+		[ -d /sys/class/net/wlan0 ] && break
+		sleep 0.5; j=$((j + 1))
+	done
+	if [ -d /sys/class/net/wlan0 ]; then
+		MAC=""; CC=""
+		if [ -b /dev/mmcblk0p13 ]; then
+			mount -o ro /dev/mmcblk0p13 /mnt/fac 2>/dev/null || true
+			RAW=$(grep '^MacAddress0=' /mnt/fac/wifi.nv 2>/dev/null | cut -d= -f2 | tr -d '\r\n ')
+			CC=$(grep '^CountryCode=' /mnt/fac/wifi.nv 2>/dev/null | cut -d= -f2 | tr -d '\r\n ')
+			umount /mnt/fac 2>/dev/null || true
+			if [ "${#RAW}" -eq 12 ]; then
+				MAC="$(echo "$RAW" | sed 's/\(..\)\(..\)\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4:\5:\6/')"
+			fi
+		fi
+		if [ -z "$MAC" ]; then
+			MAC="02:a0:$(echo "$SERNO" | sha256sum | cut -c1-8 | sed 's/\(..\)\(..\)\(..\)\(..\)/\1:\2:\3:\4/')"
+		fi
+		[ -f /etc/wifi.conf ] && . /etc/wifi.conf
+		[ -n "$COUNTRY" ] && CC="$COUNTRY"
+		iw reg set "${CC:-ID}" 2>/dev/null || iw reg set US 2>/dev/null || true
+		ifconfig wlan0 hw ether "$MAC" 2>>"$LOG" && log "wlan0 MAC -> $MAC (CC=${CC:-ID})"
+		ifconfig wlan0 up 2>>"$LOG" && log "wlan0 UP" || log "wlan0 UP FAIL"
+		# Prevent wcn36xx BMPS firmware errors (err=1) & TX rate collapse to 6.5 MBit/s
+		iw dev wlan0 set power_save "${WIFI_POWER_SAVE:-off}" 2>>"$LOG" \
+			&& log "wlan0 power_save -> ${WIFI_POWER_SAVE:-off}" \
+			|| log "wlan0 power_save WARN"
+
+		if [ "$WIFI_AUTO_CONNECT" = "1" ] && [ -n "$SSID" ] && [ -n "$PSK" ]; then
+			log "Connecting Wi-Fi SSID='$SSID'..."
+			cat > /run/wpa.conf <<WEOF
+ctrl_interface=/var/run/wpa_supplicant
+country=${CC:-ID}
+network={
+	ssid="$SSID"
+	psk="$PSK"
+}
+WEOF
+			wpa_supplicant -B -i wlan0 -c /run/wpa.conf 2>>"$LOG" || true
+			sleep 5
+			dhcpcd -4 -t 20 wlan0 >>"$LOG" 2>&1 || true
+			iw dev wlan0 set power_save "${WIFI_POWER_SAVE:-off}" 2>/dev/null || true
+			IP=$(ifconfig wlan0 2>/dev/null | awk '/inet addr/{print $2}')
+			log "Wi-Fi status: ${IP:-NO_IP}"
+			if [ -n "$IP" ] && command -v ntpd >/dev/null 2>&1; then
+				ntpd -q -p pool.ntp.org -p time.google.com -p 162.159.200.1 -p 162.159.200.123 >>"$LOG" 2>&1 &
+			fi
+		fi
+	fi
+	log "BT hci: $(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ')"
+) &
+
+# 9. Run optional user startup hooks (/etc/local.d/*.start)
+if [ -d /etc/local.d ]; then
+	for s in /etc/local.d/*.start; do
+		[ -x "$s" ] && "$s" >>"$LOG" 2>&1 &
+	done
+fi
+
+# 10. Automatic hardware snapshot on dev builds only
+if [ "$DEBUG_MODE" = "1" ] && command -v a007-debug-dump >/dev/null 2>&1; then
+	(sleep 15; a007-debug-dump /run/debug-boot-snapshot.txt >>"$LOG" 2>&1) &
+fi
+
+log "=== SYSTEM READY ==="
+do_shutdown() {
+	ACT="$1"
+	log "Clean shutdown requested ($ACT)..."
+	killall wpa_supplicant dhcpcd dnsmasq tailscaled a007-led-monitor a007-power-mode 2>/dev/null || true
+	sleep 1
+	swapoff -a 2>/dev/null || true
+	sync
+	mount -o remount,ro / 2>/dev/null || true
+	sync
+	case "$ACT" in
+		reboot)   reboot -f ;;
+		halt)     halt -f ;;
+		*)        poweroff -f ;;
+	esac
+}
+trap 'do_shutdown reboot' TERM INT
+trap 'do_shutdown poweroff' USR2 PWR
+trap 'do_shutdown halt' USR1
+while true; do
+	sleep 3600 &
+	wait $!
+done
