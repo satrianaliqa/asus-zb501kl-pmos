@@ -1,0 +1,21 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] regulator: qcom_spmi: allow FTSMPS range 1 down to 700 mV
+
+On ASUS ZenFone Live (ZB501KL / MSM8928 / PM8226), aboot leaves
+pm8226_s2 (FTSMPS type=0x1c subtype=0x08) in range 1 with vset=0x73
+(115 * 10 mV = 1.150 V NOM). Mainline ftsmps_ranges[1] enforces
+set_point_min_uV = 1280000, causing s2 get_voltage() to fail with
+-EINVAL and aborting qcom-spmi-regulator probe.
+
+Lower set_point_min_uV of FTSMPS range 1 to 700000 uV (matching
+downstream qpnp-regulator.c) so pm8226_s2 registers cleanly and
+cpufreq-dt can safely scale 300 MHz - 1401.6 MHz.
+
+--- a/drivers/regulator/qcom_spmi-regulator.c
++++ b/drivers/regulator/qcom_spmi-regulator.c
+@@ -527,4 +527,4 @@
+ static const struct spmi_voltage_range ftsmps_ranges[] = {
+ 	SPMI_VOLTAGE_RANGE(0,       0,  350000, 1275000, 1275000,  5000),
+-	SPMI_VOLTAGE_RANGE(1,       0, 1280000, 2040000, 2040000, 10000),
++	SPMI_VOLTAGE_RANGE(1,       0,  700000, 2040000, 2040000, 10000),
+ };
