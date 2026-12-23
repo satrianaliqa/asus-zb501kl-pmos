@@ -27,28 +27,36 @@ jobs:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout main branch
+      - name: Checkout main branch (with kernel submodule)
         uses: actions/checkout@v4
         with:
           ref: main
+          submodules: true
+          fetch-depth: 1
 
       - name: Verify main branch is clean (no dev-only dirs)
         run: |
           test ! -e bug-report
           test ! -e research
 
-      - name: Install build dependencies
+      - name: Install ARMv7 cross-compile & build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y device-tree-compiler zstd cpio kmod openssl python3 gcc
+          sudo apt-get install -y gcc-arm-linux-gnueabihf bc bison flex libssl-dev libelf-dev device-tree-compiler zstd cpio kmod openssl python3 gcc
 
-      - name: Cache downloaded Alpine/pmOS packages
+      - name: Cache source-built ARMv7 kernel
+        uses: actions/cache@v4
+        with:
+          path: build/local-kernel
+          key: zb501kl-kernel-v1-${{ hashFiles('.gitmodules', 'kernel/configs/**', 'kernel/patches/**') }}
+
+      - name: Cache downloaded Alpine userspace APKs
         uses: actions/cache@v4
         with:
           path: build/cache
-          key: zb501kl-pkg-cache-v1-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
+          key: zb501kl-pkg-cache-v2-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
           restore-keys: |
-            zb501kl-pkg-cache-v1-
+            zb501kl-pkg-cache-v2-
 
       - name: Run build-all.sh (profile=prod)
         run: |
@@ -61,6 +69,7 @@ jobs:
           test -s out/qcom-msm8928-asus-zb501kl.dtb
           test -s out/boot-zb501kl-prod.img
           test -s out/zb501kl-rootfs-prod.tar.gz
+          test -s out/zb501kl-pmos-prod.zip
           test -s out/SHA256SUMS.txt
           if tar -tzf out/zb501kl-rootfs-prod.tar.gz | grep -q 'a007-debug-dump'; then
             echo "ERROR: a007-debug-dump leaked into production rootfs!" >&2
@@ -77,6 +86,7 @@ jobs:
             out/boot-zb501kl-prod.img
             out/initramfs-zb501kl-prod.cpio.gz
             out/zb501kl-rootfs-prod.tar.gz
+            out/zb501kl-pmos-prod.zip
             out/SHA256SUMS.txt
           retention-days: 90
 
@@ -91,6 +101,7 @@ jobs:
             out/boot-zb501kl-prod.img \
             out/initramfs-zb501kl-prod.cpio.gz \
             out/zb501kl-rootfs-prod.tar.gz \
+            out/zb501kl-pmos-prod.zip \
             out/SHA256SUMS.txt \
             --target main \
             --title "ASUS ZB501KL Mainline Linux (Latest Production)" \

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch postmarketOS msm8226 kernel, Alpine edge armv7 minirootfs, and APKs."""
+"""Fetch Alpine edge armv7 minirootfs and userspace APKs (kernel is built from source)."""
 import argparse
 import gzip
 import io
@@ -8,7 +8,6 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-PMOS_REPO = "https://mirror.postmarketos.org/postmarketos/master/armv7"
 ALPINE_RELEASES = "https://dl-cdn.alpinelinux.org/alpine/edge/releases/armv7"
 ALPINE_MAIN = "https://dl-cdn.alpinelinux.org/alpine/edge/main/armv7"
 ALPINE_COMMUNITY = "https://dl-cdn.alpinelinux.org/alpine/edge/community/armv7"
@@ -35,7 +34,7 @@ def download(url: str, dest: Path) -> Path:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     print(f"Downloading {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "zb501kl-pmos-builder/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "zb501kl-pmos-builder/2.0"})
     with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as f:
         while True:
             chunk = resp.read(65536)
@@ -48,7 +47,6 @@ def download(url: str, dest: Path) -> Path:
 
 def parse_apkindex(index_path: Path, base_url: str) -> tuple[dict, dict]:
     raw = index_path.read_bytes()
-    # Signed APKINDEX.tar.gz has concatenated gzip streams (signature + index).
     second_gz = raw.find(b"\x1f\x8b\x08", 2)
     payload = gzip.decompress(raw[second_gz:]) if second_gz != -1 else gzip.decompress(raw)
     with tarfile.open(fileobj=io.BytesIO(payload)) as tf:
@@ -107,24 +105,13 @@ def main() -> None:
     minirootfs = fetch_minirootfs(cache)
     print(f"MINIROOTFS={minirootfs}")
 
-    pmos_pkgs, _ = parse_apkindex(get_index(f"{PMOS_REPO}/APKINDEX.tar.gz", "pmos.APKINDEX.tar.gz"), PMOS_REPO)
-    kpkg = pmos_pkgs.get("linux-postmarketos-qcom-msm8226")
-    if not kpkg:
-        raise RuntimeError("linux-postmarketos-qcom-msm8226 not found in postmarketOS APKINDEX")
-    kfile = f"{kpkg['P']}-{kpkg['V']}.apk"
-    kernel_apk = download(f"{PMOS_REPO}/{kfile}", cache / kfile)
-    print(f"KERNEL_APK={kernel_apk}")
-
     main_pkgs, main_prov = parse_apkindex(get_index(f"{ALPINE_MAIN}/APKINDEX.tar.gz", "main.APKINDEX.tar.gz"), ALPINE_MAIN)
     comm_pkgs, comm_prov = parse_apkindex(get_index(f"{ALPINE_COMMUNITY}/APKINDEX.tar.gz", "community.APKINDEX.tar.gz"), ALPINE_COMMUNITY)
 
     all_pkgs = {**comm_pkgs, **main_pkgs}
     all_prov = {**comm_prov, **main_prov}
 
-    if args.skip_rootfs_apks:
-        selected = ["dropbear", "dnsmasq", "dnsmasq-common"]
-    else:
-        selected = list(ROOT_PACKAGES)
+    selected = ["dropbear", "dnsmasq", "dnsmasq-common"] if args.skip_rootfs_apks else list(ROOT_PACKAGES)
 
     resolved = {}
     queue = list(selected)
@@ -157,8 +144,7 @@ def main() -> None:
 
     (cache / "apks-manifest.txt").write_text("\n".join(manifest) + "\n", encoding="utf-8")
     (cache / "minirootfs-path.txt").write_text(str(minirootfs) + "\n", encoding="utf-8")
-    (cache / "kernel-apk-path.txt").write_text(str(kernel_apk) + "\n", encoding="utf-8")
-    print(f"Fetched {len(manifest)} Alpine APKs cleanly.")
+    print(f"Fetched {len(manifest)} Alpine userspace APKs cleanly.")
 
 
 if __name__ == "__main__":

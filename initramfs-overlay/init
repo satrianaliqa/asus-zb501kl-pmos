@@ -37,7 +37,8 @@ else
 fi
 
 # === RESCUE SHELL IN RAM ===
-MODDIR=/lib/modules/6.16.12
+MODDIR="/lib/modules/$(uname -r)"
+[ -d "$MODDIR" ] || MODDIR="$(ls -d /lib/modules/* 2>/dev/null | head -n 1)"
 for m in libcomposite.ko u_ether.ko usb_f_rndis.ko u_serial.ko usb_f_acm.ko led-class-multicolor.ko leds-qcom-lpg.ko; do
 	[ -f "$MODDIR/$m" ] && insmod "$MODDIR/$m" 2>/dev/null || true
 done

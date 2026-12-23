@@ -1,0 +1,5 @@
+[submodule "kernel/linux"]
+	path = kernel/linux
+	url = https://github.com/msm8226-mainline/linux.git
+	branch = v6.16.12-msm8226-u2
+	shallow = true

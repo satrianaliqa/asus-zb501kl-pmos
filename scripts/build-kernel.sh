@@ -1,0 +1,73 @@
+#!/bin/sh
+# Build mainline ARMv7 Linux kernel from open-source submodule (kernel/linux)
+# Applies kernel/patches/*.patch and merges msm8226_defconfig + kernel/configs/zb501kl.fragment
+set -eu
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+KSRC="${1:-$REPO_ROOT/kernel/linux}"
+KOUT="${2:-$REPO_ROOT/build/local-kernel}"
+
+if [ ! -f "$KSRC/Makefile" ]; then
+	echo "ERROR: Kernel source not found at $KSRC." >&2
+	echo "Run: git submodule update --init --depth 1 kernel/linux" >&2
+	exit 1
+fi
+
+mkdir -p "$KOUT"
+KSRC="$(cd "$KSRC" && pwd)"
+KOUT="$(cd "$KOUT" && pwd)"
+KBUILD="$REPO_ROOT/build/kbuild"
+mkdir -p "$KBUILD"
+
+JOBS="${JOBS:-$(nproc)}"
+CROSS="${CROSS_COMPILE:-arm-linux-gnueabihf-}"
+
+if ! command -v "${CROSS}gcc" >/dev/null 2>&1; then
+	echo "ERROR: Cross-compiler ${CROSS}gcc not found in PATH." >&2
+	echo "Install gcc-arm-linux-gnueabihf (Ubuntu/Debian) or arm-linux-gnueabihf-gcc." >&2
+	exit 1
+fi
+
+# 1. Apply optional patches from kernel/patches/*.patch (idempotent)
+for p in "$REPO_ROOT"/kernel/patches/*.patch; do
+	[ -f "$p" ] || continue
+	echo "Checking patch: $(basename "$p")"
+	if patch -d "$KSRC" -p1 --forward --dry-run < "$p" >/dev/null 2>&1; then
+		patch -d "$KSRC" -p1 --forward < "$p"
+	else
+		echo "  (already applied or skipped)"
+	fi
+done
+
+# 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
+echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
+make -C "$KSRC" O="$KBUILD" ARCH=arm CROSS_COMPILE="$CROSS" msm8226_defconfig
+if [ -f "$REPO_ROOT/kernel/configs/zb501kl.fragment" ]; then
+	ARCH=arm CROSS_COMPILE="$CROSS" \
+		"$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KBUILD" \
+		"$KBUILD/.config" "$REPO_ROOT/kernel/configs/zb501kl.fragment"
+	make -C "$KSRC" O="$KBUILD" ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
+	# Guard against silent Kconfig dependency drops for critical headless features
+	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_NFT_REJECT_IPV6 CONFIG_NFT_FIB_IPV6 CONFIG_TUN CONFIG_VLAN_8021Q CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE; do
+		if ! grep -qE "^${sym}=[ym]$" "$KBUILD/.config"; then
+			echo "ERROR: Required kernel symbol ${sym} was dropped by olddefconfig!" >&2
+			grep "^# ${sym} is not set" "$KBUILD/.config" >&2 || true
+			exit 1
+		fi
+	done
+fi
+
+# 3. Compile zImage and modules
+echo "=== Compiling ARMv7 kernel from source (CROSS_COMPILE=$CROSS, -j$JOBS) ==="
+make -C "$KSRC" O="$KBUILD" ARCH=arm CROSS_COMPILE="$CROSS" -j"$JOBS" zImage modules
+
+# 4. Stage boot/vmlinuz and stripped modules
+rm -rf "$KOUT/boot" "$KOUT/lib" "$KOUT/usr"
+mkdir -p "$KOUT/boot"
+cp -f "$KBUILD/arch/arm/boot/zImage" "$KOUT/boot/vmlinuz"
+cp -f "$KBUILD/.config" "$KOUT/boot/config"
+make -C "$KSRC" O="$KBUILD" ARCH=arm CROSS_COMPILE="$CROSS" \
+	INSTALL_MOD_PATH="$KOUT" INSTALL_MOD_STRIP=1 modules_install
+
+KVER="$(ls "$KOUT/lib/modules" | head -n 1)"
+echo "OK: Source-built kernel $KVER ready at $KOUT"

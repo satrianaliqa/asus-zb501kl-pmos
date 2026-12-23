@@ -1,0 +1,459 @@
+#!/sbin/sh
+# Smart TWRP Flashable Zip Installer for ASUS ZenFone Live (ZB501KL / ASUS_A007)
+# Supports:
+#   - Safe in-place UPDATE of existing postmarketOS / Alpine rootfs (preserves all user data)
+#   - Fresh INSTALL onto empty/unformatted userdata (or Android userdata when explicitly opted in)
+#   - Pre-flight SHA-256 verification, device/partition guardrails, boot backup + auto-rollback
+#   - Optional signed WCNSS firmware extraction from the device's OWN /system/etc/firmware (ro)
+#
+# Never touches: recovery (TWRP), aboot, modem*, persist, factory, asuskey*
+# Compatible with TWRP OpenRecoveryScript and interactive TWRP flashing.
+
+OUTFD="$2"
+ZIPFILE="$3"
+LOG="/tmp/pmos-flash.log"
+CACHE_LOG="/cache/pmos-flash.log"
+
+ui_print() {
+	echo "$1" >> "$LOG"
+	if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+		echo "ui_print $1" >&"$OUTFD"
+		echo "ui_print" >&"$OUTFD"
+	else
+		echo "$1"
+	fi
+}
+
+finish_log() {
+	if [ -d /cache ] && [ -w /cache ]; then
+		cp -f "$LOG" "$CACHE_LOG" 2>/dev/null || true
+	fi
+	sync 2>/dev/null || true
+}
+
+abort() {
+	ui_print " "
+	ui_print "ERROR: $1"
+	ui_print "Aborting safely — check $CACHE_LOG"
+	cleanup_mounts
+	rm -rf "$WORK" 2>/dev/null || true
+	finish_log
+	exit 1
+}
+
+cleanup_mounts() {
+	umount "$PROBE" 2>/dev/null || true
+	umount "$SYS_MNT" 2>/dev/null || true
+}
+
+sha256_file() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	elif command -v busybox >/dev/null 2>&1 && busybox sha256sum --help >/dev/null 2>&1; then
+		busybox sha256sum "$1" | awk '{print $1}'
+	else
+		echo ""
+	fi
+}
+
+file_size() {
+	wc -c < "$1" | tr -d ' \t\r\n'
+}
+
+part_size_bytes() {
+	dev="$1"
+	if command -v blockdev >/dev/null 2>&1; then
+		s="$(blockdev --getsize64 "$dev" 2>/dev/null || true)"
+		[ -n "$s" ] && echo "$s" && return 0
+	fi
+	base="$(basename "$dev")"
+	if [ -f "/sys/class/block/$base/size" ]; then
+		sec="$(cat "/sys/class/block/$base/size" 2>/dev/null || echo 0)"
+		echo $((sec * 512))
+		return 0
+	fi
+	echo 0
+}
+
+resolve_part() {
+	name="$1"
+	fallback="$2"
+	for p in \
+		"/dev/block/bootdevice/by-name/$name" \
+		"/dev/block/platform/msm_sdcc.1/by-name/$name" \
+		"/dev/block/by-name/$name" \
+		"$fallback"; do
+		if [ -b "$p" ]; then
+			readlink -f "$p" 2>/dev/null || echo "$p"
+			return 0
+		fi
+	done
+	echo ""
+}
+
+extract_signed_wcnss() {
+	target_root="$1"
+	fw_dst="$target_root/lib/firmware/qcom/msm8926/zb501kl"
+	if [ -f "$fw_dst/wcnss.b01" ]; then
+		sz="$(file_size "$fw_dst/wcnss.b01")"
+		if [ "$sz" -ge 4000 ] 2>/dev/null; then
+			ui_print "- WCNSS firmware already present (${sz} B, preserved)"
+			return 0
+		fi
+	fi
+	SYS_DEV="$(resolve_part system /dev/block/mmcblk0p38)"
+	if [ -z "$SYS_DEV" ]; then
+		ui_print "- WARN: /system partition not found; skip WCNSS auto-extract"
+		return 0
+	fi
+	mkdir -p "$SYS_MNT"
+	if ! mount -t ext4 -o ro "$SYS_DEV" "$SYS_MNT" 2>>"$LOG"; then
+		mount -o ro "$SYS_DEV" "$SYS_MNT" 2>>"$LOG" || {
+			ui_print "- WARN: could not mount /system ro; copy WCNSS manually later"
+			return 0
+		}
+	fi
+	SRC="$SYS_MNT/etc/firmware"
+	[ -d "$SYS_MNT/system/etc/firmware" ] && SRC="$SYS_MNT/system/etc/firmware"
+	if [ -f "$SRC/wcnss.b01" ]; then
+		sz="$(file_size "$SRC/wcnss.b01")"
+		if [ "$sz" -ge 4000 ] 2>/dev/null; then
+			mkdir -p "$fw_dst"
+			ok=1
+			for f in wcnss.mdt wcnss.b00 wcnss.b01 wcnss.b02 wcnss.b04 wcnss.b06 wcnss.b07 wcnss.b08 wcnss.b09; do
+				if [ -f "$SRC/$f" ]; then
+					cp -f "$SRC/$f" "$fw_dst/$f" 2>>"$LOG" || ok=0
+				else
+					ok=0
+				fi
+			done
+			if [ "$ok" = "1" ]; then
+				chmod 644 "$fw_dst"/wcnss.* 2>/dev/null || true
+				ui_print "- Extracted signed WCNSS firmware from /system/etc/firmware"
+			else
+				ui_print "- WARN: partial WCNSS firmware in $SRC"
+			fi
+		else
+			ui_print "- WARN: wcnss.b01 too small (${sz} B, unsigned?); skipped"
+		fi
+	else
+		ui_print "- INFO: no Android WCNSS firmware in /system (Wi-Fi needs manual copy)"
+	fi
+	umount "$SYS_MNT" 2>/dev/null || true
+}
+
+# === INIT ===
+: > "$LOG"
+PROBE="/tmp/pmos-probe"
+SYS_MNT="/tmp/pmos-sys"
+WORK="/tmp/pmos-work"
+
+ui_print "============================================="
+ui_print "  ASUS ZB501KL (A007) Smart pmOS Installer"
+ui_print "============================================="
+ui_print "Zip: $(basename "$ZIPFILE")"
+
+[ "$(id -u)" = "0" ] || abort "Must run as root inside TWRP recovery."
+[ -f "$ZIPFILE" ] || abort "ZIP file not found: $ZIPFILE"
+
+# 1. Verify device identity (unless explicitly bypassed)
+if [ ! -f /tmp/pmos_force_device ]; then
+	DEV_PROP="$(getprop ro.product.device 2>/dev/null || echo "")"
+	PROD_PROP="$(getprop ro.build.product 2>/dev/null || echo "")"
+	MODEL_PROP="$(getprop ro.product.model 2>/dev/null || echo "")"
+	CMDLINE="$(cat /proc/cmdline 2>/dev/null || echo "")"
+	MATCH=0
+	case "$DEV_PROP $PROD_PROP $MODEL_PROP $CMDLINE" in
+		*ZB501KL*|*zb501kl*|*ASUS_A007*|*A007*|*msm8226*|*msm8928*) MATCH=1 ;;
+	esac
+	[ "$MATCH" = "1" ] || abort "Device mismatch (device='$DEV_PROP', model='$MODEL_PROP'). Not ASUS ZB501KL/A007."
+	ui_print "- Device verified: ${MODEL_PROP:-ZB501KL} (${DEV_PROP:-msm8928})"
+else
+	ui_print "- Device check bypassed (/tmp/pmos_force_device)"
+fi
+
+# 2. Resolve & protect partitions
+BOOT_DEV="$(resolve_part boot /dev/block/mmcblk0p34)"
+ROOT_DEV="$(resolve_part userdata /dev/block/mmcblk0p40)"
+RECV_DEV="$(resolve_part recovery /dev/block/mmcblk0p35)"
+
+[ -b "$BOOT_DEV" ] || abort "boot partition not found!"
+[ -b "$ROOT_DEV" ] || abort "userdata partition not found!"
+
+if [ -n "$RECV_DEV" ]; then
+	[ "$BOOT_DEV" != "$RECV_DEV" ] || abort "SAFETY: BOOT_DEV equals RECOVERY_DEV!"
+	[ "$ROOT_DEV" != "$RECV_DEV" ] || abort "SAFETY: ROOT_DEV equals RECOVERY_DEV!"
+fi
+
+for forbidden in aboot modem modemst1 modemst2 fsg persist factory asuskey; do
+	FDEV="$(resolve_part "$forbidden" "")"
+	if [ -n "$FDEV" ]; then
+		[ "$BOOT_DEV" != "$FDEV" ] || abort "SAFETY: BOOT_DEV matches protected $forbidden!"
+		[ "$ROOT_DEV" != "$FDEV" ] || abort "SAFETY: ROOT_DEV matches protected $forbidden!"
+	fi
+done
+
+ui_print "- boot:     $BOOT_DEV"
+ui_print "- userdata: $ROOT_DEV"
+[ -n "$RECV_DEV" ] && ui_print "- recovery: $RECV_DEV (UNTOUCHED)"
+
+# 3. Prepare workspace (prefer /tmp if enough RAM, fallback /cache)
+rm -rf "$WORK"
+mkdir -p "$WORK" "$PROBE" "$SYS_MNT"
+FREE_KB="$(df -k /tmp 2>/dev/null | awk 'NR==2{print $4}')"
+if [ "${FREE_KB:-0}" -lt 120000 ] 2>/dev/null && [ -d /cache ] && [ -w /cache ]; then
+	rm -rf "$WORK"
+	WORK="/cache/pmos-work"
+	rm -rf "$WORK"
+	mkdir -p "$WORK"
+	ui_print "- Using /cache/pmos-work (low /tmp space)"
+fi
+
+# 4. Extract payload & verify SHA-256 BEFORE touching any partition
+ui_print "- Extracting installer payload..."
+unzip -o "$ZIPFILE" boot.img rootfs.tar.gz metadata.env SHA256SUMS.txt -d "$WORK" >>"$LOG" 2>&1 \
+	|| abort "Failed to extract payload from zip."
+
+[ -s "$WORK/boot.img" ] || abort "Missing or empty boot.img in zip."
+[ -s "$WORK/rootfs.tar.gz" ] || abort "Missing or empty rootfs.tar.gz in zip."
+
+if [ -f "$WORK/metadata.env" ]; then
+	. "$WORK/metadata.env"
+fi
+ui_print "- Package profile: ${BUILD_PROFILE:-unknown} | kernel: ${KERNEL_VERSION:-unknown}"
+
+if [ -f "$WORK/SHA256SUMS.txt" ] && command -v sha256sum >/dev/null 2>&1; then
+	ui_print "- Verifying payload SHA-256 checksums..."
+	(cd "$WORK" && sha256sum -c SHA256SUMS.txt) >>"$LOG" 2>&1 \
+		|| abort "SHA-256 verification FAILED! Zip may be corrupted."
+	ui_print "- SHA-256 OK"
+fi
+
+# 5. Check boot.img fits in boot partition
+BOOT_IMG_SZ="$(file_size "$WORK/boot.img")"
+BOOT_PART_SZ="$(part_size_bytes "$BOOT_DEV")"
+if [ "$BOOT_PART_SZ" -gt 0 ] 2>/dev/null && [ "$BOOT_IMG_SZ" -gt "$BOOT_PART_SZ" ] 2>/dev/null; then
+	abort "boot.img (${BOOT_IMG_SZ} B) larger than $BOOT_DEV (${BOOT_PART_SZ} B)!"
+fi
+ui_print "- boot.img size: ${BOOT_IMG_SZ} B (partition: ${BOOT_PART_SZ} B)"
+
+# 6. Determine wipe opt-in flag (for Android -> pmOS fresh install)
+ALLOW_WIPE=0
+ZIP_BASE="$(basename "$ZIPFILE" | tr '[:lower:]' '[:upper:]')"
+case "$ZIP_BASE" in
+	*FRESH*|*WIPE*) ALLOW_WIPE=1 ;;
+esac
+[ -f /cache/pmos_allow_wipe ] && ALLOW_WIPE=1
+[ -f /tmp/pmos_allow_wipe ] && ALLOW_WIPE=1
+[ -f /tmp/pmos_fresh_install ] && ALLOW_WIPE=1
+
+# 7. Safely unmount userdata if TWRP has it mounted
+umount /data 2>/dev/null || true
+umount "$ROOT_DEV" 2>/dev/null || true
+
+# 8. Smart userdata state detection
+MODE=""
+NEED_MKFS=0
+if mount -t ext4 -o ro "$ROOT_DEV" "$PROBE" >>"$LOG" 2>&1; then
+	if [ -f "$PROBE/etc/a007-build.env" ] || [ -f "$PROBE/etc/alpine-release" ] || [ -f "$PROBE/etc/os-release" -a -x "$PROBE/sbin/init" ]; then
+		MODE="UPDATE"
+		ui_print "- Detected existing postmarketOS/Alpine rootfs"
+	elif [ -d "$PROBE/data/system" ] || [ -d "$PROBE/system/users" ] || [ -d "$PROBE/property" ] || [ -d "$PROBE/app" ]; then
+		umount "$PROBE" 2>/dev/null || true
+		if [ "$ALLOW_WIPE" = "1" ]; then
+			MODE="FRESH"
+			NEED_MKFS=1
+			ui_print "- Android /data detected, WIPE OPT-IN active -> FRESH install"
+		else
+			abort "Android /data detected! Preserved safely. To fresh-install pmOS (WIPES userdata), rename zip with -FRESH or run: touch /cache/pmos_allow_wipe"
+		fi
+	else
+		# Check if essentially empty (only lost+found or nothing)
+		ENTRIES="$(ls -A "$PROBE" 2>/dev/null | grep -v '^lost+found$' | head -n 1 || true)"
+		if [ -z "$ENTRIES" ]; then
+			MODE="FRESH"
+			NEED_MKFS=0
+			ui_print "- Empty ext4 userdata detected -> FRESH install"
+		else
+			umount "$PROBE" 2>/dev/null || true
+			if [ "$ALLOW_WIPE" = "1" ]; then
+				MODE="FRESH"
+				NEED_MKFS=1
+				ui_print "- Unknown userdata contents, WIPE OPT-IN active -> FRESH install"
+			else
+				abort "Unknown data on userdata! Preserved safely. To wipe & install, touch /cache/pmos_allow_wipe"
+			fi
+		fi
+	fi
+	umount "$PROBE" 2>/dev/null || true
+else
+	# Cannot mount as ext4: could be blank/unformatted, corrupt, or f2fs/encrypted Android
+	FS_TYPE=""
+	command -v blkid >/dev/null 2>&1 && FS_TYPE="$(blkid "$ROOT_DEV" 2>/dev/null | sed -n 's/.*TYPE="\([^"]*\)".*/\1/p' || true)"
+	if [ -z "$FS_TYPE" ]; then
+		MODE="FRESH"
+		NEED_MKFS=1
+		ui_print "- Blank/unformatted userdata detected -> FRESH install"
+	elif [ "$ALLOW_WIPE" = "1" ]; then
+		MODE="FRESH"
+		NEED_MKFS=1
+		ui_print "- Filesystem '$FS_TYPE' on userdata, WIPE OPT-IN active -> FRESH install"
+	else
+		abort "Non-ext4 userdata ('$FS_TYPE') detected! Preserved safely. To wipe & install, touch /cache/pmos_allow_wipe"
+	fi
+fi
+
+# 9. Backup existing boot partition BEFORE writing anything
+BOOT_BAK="/tmp/pmos-boot-backup.img"
+if [ -d /cache ] && [ -w /cache ]; then
+	CACHE_FREE="$(df -k /cache 2>/dev/null | awk 'NR==2{print $4}')"
+	[ "${CACHE_FREE:-0}" -gt 24000 ] 2>/dev/null && BOOT_BAK="/cache/pmos-boot-backup.img"
+fi
+ui_print "- Backing up current boot -> $BOOT_BAK"
+dd if="$BOOT_DEV" of="$BOOT_BAK" bs=4096 count=$(( (BOOT_IMG_SZ + 4095) / 4096 )) >>"$LOG" 2>&1 \
+	|| abort "Failed to back up existing boot partition!"
+BAK_SHA="$(sha256_file "$BOOT_BAK")"
+ui_print "- Old boot SHA256: ${BAK_SHA:-n/a}"
+
+# 10. Execute INSTALL or SMART UPDATE on userdata
+if [ "$MODE" = "UPDATE" ]; then
+	ui_print "- Running SMART UPDATE (preserving all user data)..."
+	if command -v e2fsck >/dev/null 2>&1; then
+		e2fsck -p "$ROOT_DEV" >>"$LOG" 2>&1 || true
+	fi
+	mount -t ext4 -o rw,noatime "$ROOT_DEV" "$PROBE" >>"$LOG" 2>&1 \
+		|| abort "Failed to mount userdata rw for update."
+
+	# Save previous core files for easy manual rollback
+	mkdir -p "$PROBE/var/backups/pmos-prev"
+	cp -f "$PROBE/sbin/init" "$PROBE/var/backups/pmos-prev/init.prev" 2>/dev/null || true
+	cp -f "$PROBE/etc/a007-build.env" "$PROBE/var/backups/pmos-prev/a007-build.env.prev" 2>/dev/null || true
+
+	STAGE="$WORK/rootfs-stage"
+	mkdir -p "$STAGE"
+	tar -xzf "$WORK/rootfs.tar.gz" -C "$STAGE" >>"$LOG" 2>&1 \
+		|| abort "Failed to unpack rootfs staging tree."
+
+	# Install new kernel modules directory cleanly (old kernel dirs untouched!)
+	if [ -d "$STAGE/lib/modules" ]; then
+		mkdir -p "$PROBE/lib/modules"
+		for kdir in "$STAGE/lib/modules"/*; do
+			[ -d "$kdir" ] || continue
+			kname="$(basename "$kdir")"
+			rm -rf "$PROBE/lib/modules/$kname"
+			cp -a "$kdir" "$PROBE/lib/modules/" >>"$LOG" 2>&1 \
+				|| abort "Failed to install modules for $kname"
+			ui_print "- Installed kernel modules: /lib/modules/$kname"
+		done
+	fi
+
+	# Update core boot/helper scripts (preserve user configs!)
+	cp -f "$STAGE/sbin/init" "$PROBE/sbin/init"
+	chmod 755 "$PROBE/sbin/init"
+	mkdir -p "$PROBE/usr/local/bin" "$PROBE/usr/bin"
+	for b in a007-status wifi-connect; do
+		if [ -f "$STAGE/usr/local/bin/$b" ]; then
+			cp -f "$STAGE/usr/local/bin/$b" "$PROBE/usr/local/bin/$b"
+			chmod 755 "$PROBE/usr/local/bin/$b"
+			ln -sf "/usr/local/bin/$b" "$PROBE/usr/bin/$b"
+		fi
+	done
+	# Include/remove debug dumper according to build profile
+	if [ "${DEBUG_MODE:-0}" = "1" ] && [ -f "$STAGE/usr/local/bin/a007-debug-dump" ]; then
+		cp -f "$STAGE/usr/local/bin/a007-debug-dump" "$PROBE/usr/local/bin/a007-debug-dump"
+		chmod 755 "$PROBE/usr/local/bin/a007-debug-dump"
+		ln -sf /usr/local/bin/a007-debug-dump "$PROBE/usr/bin/a007-debug-dump"
+	else
+		rm -f "$PROBE/usr/local/bin/a007-debug-dump" "$PROBE/usr/bin/a007-debug-dump"
+	fi
+	[ -f "$STAGE/etc/a007-build.env" ] && cp -f "$STAGE/etc/a007-build.env" "$PROBE/etc/a007-build.env"
+	# Only seed default config if user does not already have one
+	[ -f "$PROBE/etc/a007.conf" ] || cp -f "$STAGE/etc/a007.conf" "$PROBE/etc/a007.conf"
+	if ! grep -q '^dhcpcd:' "$PROBE/etc/passwd" 2>/dev/null; then
+		echo "dhcpcd:x:102:65533::/home/dhcpcd:/sbin/nologin" >> "$PROBE/etc/passwd"
+	fi
+	mkdir -p "$PROBE/home/dhcpcd" "$PROBE/var/db/dhcpcd" "$PROBE/var/lib/misc" "$PROBE/etc/dropbear" "$PROBE/etc/local.d"
+	chmod 755 "$PROBE/home/dhcpcd"
+
+	extract_signed_wcnss "$PROBE"
+	rm -rf "$STAGE"
+	sync
+	umount "$PROBE" 2>/dev/null || abort "Failed to cleanly unmount userdata after update."
+
+elif [ "$MODE" = "FRESH" ]; then
+	ui_print "- Running FRESH postmarketOS installation..."
+	if [ "$NEED_MKFS" = "1" ]; then
+		if command -v mke2fs >/dev/null 2>&1; then
+			mke2fs -t ext4 -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
+				|| abort "mke2fs failed on $ROOT_DEV"
+		elif command -v mkfs.ext4 >/dev/null 2>&1; then
+			mkfs.ext4 -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
+				|| abort "mkfs.ext4 failed on $ROOT_DEV"
+		else
+			abort "Neither mke2fs nor mkfs.ext4 found in TWRP!"
+		fi
+		ui_print "- Formatted $ROOT_DEV as ext4 (LABEL=pmos_root)"
+	else
+		command -v tune2fs >/dev/null 2>&1 && tune2fs -L pmos_root "$ROOT_DEV" >>"$LOG" 2>&1 || true
+	fi
+
+	mount -t ext4 -o rw,noatime "$ROOT_DEV" "$PROBE" >>"$LOG" 2>&1 \
+		|| abort "Failed to mount new userdata ext4 rw."
+	tar --numeric-owner -xzf "$WORK/rootfs.tar.gz" -C "$PROBE" >>"$LOG" 2>&1 \
+		|| abort "Failed to extract rootfs.tar.gz onto $ROOT_DEV!"
+	extract_signed_wcnss "$PROBE"
+	sync
+	umount "$PROBE" 2>/dev/null || abort "Failed to cleanly unmount userdata after install."
+	# Remove one-shot wipe marker if used
+	rm -f /cache/pmos_allow_wipe /tmp/pmos_allow_wipe /tmp/pmos_fresh_install 2>/dev/null || true
+else
+	abort "Internal error: unknown MODE='$MODE'"
+fi
+
+# 11. Flash boot.img + read-back SHA-256 verification + auto-rollback on mismatch
+ui_print "- Flashing boot.img to $BOOT_DEV..."
+EXPECTED_SHA="$(sha256_file "$WORK/boot.img")"
+dd if="$WORK/boot.img" of="$BOOT_DEV" bs=4096 conv=fsync >>"$LOG" 2>&1 \
+	|| dd if="$WORK/boot.img" of="$BOOT_DEV" bs=4096 >>"$LOG" 2>&1 \
+	|| {
+		ui_print "ERROR: dd write to boot failed — restoring backup!"
+		dd if="$BOOT_BAK" of="$BOOT_DEV" bs=4096 >>"$LOG" 2>&1 || true
+		sync
+		abort "boot write failed (attempted backup restore)."
+	}
+sync
+
+if [ -n "$EXPECTED_SHA" ]; then
+	ui_print "- Verifying boot partition read-back SHA-256..."
+	# Read exact byte count via head -c if available, else dd ibs=1 (slow) fallback
+	READ_SHA=""
+	if head -c 1 "$BOOT_DEV" >/dev/null 2>&1; then
+		READ_SHA="$(head -c "$BOOT_IMG_SZ" "$BOOT_DEV" | sha256sum | awk '{print $1}')"
+	else
+		BLOCKS=$(( (BOOT_IMG_SZ + 4095) / 4096 ))
+		READ_SHA="$(dd if="$BOOT_DEV" bs=4096 count="$BLOCKS" 2>/dev/null | dd bs=1 count="$BOOT_IMG_SZ" 2>/dev/null | sha256sum | awk '{print $1}')"
+	fi
+	if [ -n "$READ_SHA" ] && [ "$READ_SHA" != "$EXPECTED_SHA" ]; then
+		ui_print "ERROR: boot SHA256 mismatch! Restoring backup..."
+		dd if="$BOOT_BAK" of="$BOOT_DEV" bs=4096 >>"$LOG" 2>&1 || true
+		sync
+		abort "boot verification failed ($READ_SHA != $EXPECTED_SHA). Backup restored!"
+	fi
+	ui_print "- boot read-back SHA256 OK: $READ_SHA"
+fi
+
+# 12. Clean finish
+cleanup_mounts
+rm -rf "$WORK" 2>/dev/null || true
+sync
+sleep 3
+
+ui_print "============================================="
+ui_print "  SUCCESS! Mode: $MODE"
+ui_print "  Profile: ${BUILD_PROFILE:-unknown} | Kernel: ${KERNEL_VERSION:-unknown}"
+ui_print "  Boot backup: $BOOT_BAK"
+ui_print "  Log: $CACHE_LOG"
+ui_print "  Safe to reboot to system!"
+ui_print "============================================="
+finish_log
+exit 0

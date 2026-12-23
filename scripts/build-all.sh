@@ -5,6 +5,10 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="prod"
 EXTRA_CMDLINE=""
 OUT_DIR="$REPO_ROOT/out"
+CACHE_DIR="$REPO_ROOT/build/cache"
+KERNEL_APK_OVERRIDE=""
+KERNEL_DIR_OVERRIDE=""
+OFFLINE=0
 BUILD_ROOTFS=1
 REFRESH_INDEX=0
 
@@ -13,6 +17,10 @@ while [ $# -gt 0 ]; do
 		--profile) PROFILE="$2"; shift 2 ;;
 		--extra-cmdline) EXTRA_CMDLINE="$2"; shift 2 ;;
 		--out-dir) OUT_DIR="$2"; shift 2 ;;
+		--cache-dir) CACHE_DIR="$2"; shift 2 ;;
+		--kernel-apk) KERNEL_APK_OVERRIDE="$2"; shift 2 ;;
+		--kernel-dir) KERNEL_DIR_OVERRIDE="$2"; shift 2 ;;
+		--offline) OFFLINE=1; shift ;;
 		--no-rootfs) BUILD_ROOTFS=0; shift ;;
 		--refresh-index) REFRESH_INDEX=1; shift ;;
 		*) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -31,27 +39,67 @@ FULL_CMDLINE="$KERNEL_CMDLINE${EXTRA_CMDLINE:+ $EXTRA_CMDLINE}"
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 WORK="$REPO_ROOT/build/work-$PROFILE"
-CACHE="$REPO_ROOT/build/cache"
+CACHE="$CACHE_DIR"
 rm -rf "$WORK"
 mkdir -p "$WORK/kernel" "$WORK/initramfs" "$WORK/rootfs"
 
-echo "=== Building ASUS ZB501KL (profile=$BUILD_PROFILE, debug=$DEBUG_MODE) ==="
+echo "=== Building ASUS ZB501KL (profile=$BUILD_PROFILE, debug=$DEBUG_MODE, offline=$OFFLINE) ==="
 
 # 1. Build DTB
 "$REPO_ROOT/scripts/build-dtb.sh" "$OUT_DIR"
 
-# 2. Fetch kernel APK, Alpine minirootfs, and APKs
-FETCH_ARGS="--cache-dir $CACHE"
-[ "$REFRESH_INDEX" = "1" ] && FETCH_ARGS="$FETCH_ARGS --refresh-index"
-python3 "$REPO_ROOT/scripts/fetch-packages.py" $FETCH_ARGS
+# 2. Fetch or use offline cached Alpine minirootfs & userspace APKs (kernel is built from source!)
+if [ "$OFFLINE" = "1" ]; then
+	echo "Offline mode: using local cache at $CACHE (zero network calls)"
+	MINIROOTFS="$(ls "$CACHE"/alpine-minirootfs-*-armv7.tar.gz 2>/dev/null | head -n 1 || true)"
+	if [ -z "$MINIROOTFS" ]; then
+		echo "ERROR: No alpine-minirootfs-*-armv7.tar.gz found in $CACHE" >&2
+		exit 1
+	fi
+	APK_LIST="$WORK/apks-manifest.txt"
+	ls "$CACHE"/apks/*.apk > "$APK_LIST" 2>/dev/null || true
+	if [ ! -s "$APK_LIST" ]; then
+		echo "ERROR: No cached .apk files found in $CACHE/apks/" >&2
+		exit 1
+	fi
+else
+	FETCH_ARGS="--cache-dir $CACHE"
+	[ "$REFRESH_INDEX" = "1" ] && FETCH_ARGS="$FETCH_ARGS --refresh-index"
+	python3 "$REPO_ROOT/scripts/fetch-packages.py" $FETCH_ARGS
+	MINIROOTFS="$(cat "$CACHE/minirootfs-path.txt")"
+	APK_LIST="$CACHE/apks-manifest.txt"
+fi
 
-MINIROOTFS="$(cat "$CACHE/minirootfs-path.txt")"
-KERNEL_APK="$(cat "$CACHE/kernel-apk-path.txt")"
-APK_LIST="$CACHE/apks-manifest.txt"
-
-# 3. Extract kernel APK (ignore APK signature metadata files)
-tar -xzf "$KERNEL_APK" -C "$WORK/kernel" 2>/dev/null || true
-KVER="$(ls "$WORK/kernel/usr/lib/modules" | head -n 1)"
+# 3. Prepare kernel binary + modules (default: build from source in kernel/linux!)
+if [ -n "$KERNEL_APK_OVERRIDE" ]; then
+	echo "Using local kernel APK override: $KERNEL_APK_OVERRIDE"
+	tar -xzf "$KERNEL_APK_OVERRIDE" -C "$WORK/kernel" 2>/dev/null || true
+	KVER="$(ls "$WORK/kernel/usr/lib/modules" | head -n 1)"
+else
+	KDIR="${KERNEL_DIR_OVERRIDE:-$REPO_ROOT/build/local-kernel}"
+	if [ ! -f "$KDIR/boot/vmlinuz" ] && [ ! -f "$KDIR/arch/arm/boot/zImage" ]; then
+		echo "No staged kernel at $KDIR — compiling from source (kernel/linux)..."
+		"$REPO_ROOT/scripts/build-kernel.sh" "$REPO_ROOT/kernel/linux" "$KDIR"
+	fi
+	echo "Using source-built kernel directory: $KDIR"
+	if [ -f "$KDIR/boot/vmlinuz" ]; then
+		VMLINUZ="$KDIR/boot/vmlinuz"
+	else
+		VMLINUZ="$KDIR/arch/arm/boot/zImage"
+	fi
+	if [ -d "$KDIR/usr/lib/modules" ]; then
+		MOD_ROOT="$KDIR/usr/lib/modules"
+	elif [ -d "$KDIR/lib/modules" ]; then
+		MOD_ROOT="$KDIR/lib/modules"
+	else
+		echo "ERROR: Could not find modules directory in $KDIR" >&2
+		exit 1
+	fi
+	KVER="$(ls "$MOD_ROOT" | head -n 1)"
+	mkdir -p "$WORK/kernel/boot" "$WORK/kernel/usr/lib/modules"
+	cp -f "$VMLINUZ" "$WORK/kernel/boot/vmlinuz"
+	cp -a "$MOD_ROOT/$KVER" "$WORK/kernel/usr/lib/modules/"
+fi
 echo "Kernel version: $KVER"
 
 # 4. Build zImage-dtb
@@ -214,8 +262,11 @@ EOF
 	ROOTFS_OUT="$OUT_DIR/zb501kl-rootfs-${BUILD_PROFILE}.tar.gz"
 	tar --numeric-owner --owner=0 --group=0 -czf "$ROOTFS_OUT" -C "$RF" .
 	echo "Built rootfs: $ROOTFS_OUT ($(wc -c < "$ROOTFS_OUT") bytes)"
+
+	# 7b. Build Smart TWRP Flashable ZIP
+	"$REPO_ROOT/scripts/build-twrp-zip.sh" "$BUILD_PROFILE" "$OUT_DIR" "$KVER" "$DEBUG_MODE"
 fi
 
 # 8. Checksums
-(cd "$OUT_DIR" && sha256sum qcom-msm8928-asus-zb501kl.dtb "boot-zb501kl-${BUILD_PROFILE}.img" "initramfs-zb501kl-${BUILD_PROFILE}.cpio.gz" $([ -f "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz" ] && echo "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz") > SHA256SUMS.txt)
+(cd "$OUT_DIR" && sha256sum qcom-msm8928-asus-zb501kl.dtb "boot-zb501kl-${BUILD_PROFILE}.img" "initramfs-zb501kl-${BUILD_PROFILE}.cpio.gz" $([ -f "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz" ] && echo "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz") $([ -f "zb501kl-pmos-${BUILD_PROFILE}.zip" ] && echo "zb501kl-pmos-${BUILD_PROFILE}.zip") > SHA256SUMS.txt)
 cat "$OUT_DIR/SHA256SUMS.txt"
