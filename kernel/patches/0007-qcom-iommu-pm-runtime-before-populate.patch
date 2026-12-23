@@ -1,0 +1,29 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] iommu/qcom: hold runtime PM across devm_of_platform_populate()
+
+qcom_iommu_ctx_probe() reads ARM_SMMU_CB_FSR to clear pending faults.
+On MSM8226/MSM8928 (venus_iommu@fdc84000), VENUS0_AHB_CLK and
+VENUS0_AXI_CLK are disabled at boot, so reading CB_FSR before enabling
+runtime PM triggers an unclocked MMSS register hang/abort.
+Hold pm_runtime_get_sync(dev) across devm_of_platform_populate(dev).
+
+--- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c	2026-12-23 18:08:14.376265688 +0700
++++ b/drivers/iommu/arm/arm-smmu/qcom_iommu.c	2026-12-23 18:08:14.410459367 +0700
+@@ -845,8 +845,17 @@
+ 
+ 	pm_runtime_enable(dev);
+ 
++	/* Ensure IOMMU clocks/power domain are active before child ctx probes read CB_FSR */
++	ret = pm_runtime_get_sync(dev);
++	if (ret < 0) {
++		pm_runtime_put_noidle(dev);
++		dev_err(dev, "Failed to power on iommu before ctx populate (%d)\n", ret);
++		goto err_pm_disable;
++	}
++
+ 	/* register context bank devices, which are child nodes: */
+ 	ret = devm_of_platform_populate(dev);
++	pm_runtime_put_sync(dev);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to populate iommu contexts\n");
+ 		goto err_pm_disable;

@@ -53,8 +53,8 @@ grep -q "IOMMU_DMA || IOMMU_API" "$KSRC/drivers/media/platform/qcom/camss/Kconfi
 	|| { echo "ERROR: 0004-enable-venus-arm32.patch (camss) failed!" >&2; exit 1; }
 grep -q "qcom,msm8226-venus" "$KSRC/drivers/media/platform/qcom/venus/core.c" \
 	|| { echo "ERROR: 0005-venus-msm8226-support.patch failed!" >&2; exit 1; }
-grep -q "msm8226_gate_unused_mdss" "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
-	|| { echo "ERROR: 0006-mmcc-msm8226-headless-mdss-gate.patch failed!" >&2; exit 1; }
+grep -q "Failed to power on iommu before ctx populate" "$KSRC/drivers/iommu/arm/arm-smmu/qcom_iommu.c" \
+	|| { echo "ERROR: 0007-qcom-iommu-pm-runtime-before-populate.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
