@@ -242,6 +242,20 @@ if [ "$DEBUG_MODE" = "1" ] && command -v a007-debug-dump >/dev/null 2>&1; then
 	(sleep 15; a007-debug-dump /run/debug-boot-snapshot.txt >>"$LOG" 2>&1) &
 fi
 
+# 11. Dead-man's switch disarm: clear misc (boot-recovery BCB) after 25s healthy boot
+if [ "$DEBUG_MODE" = "1" ] || [ "${BOOT_GUARD:-0}" = "1" ]; then
+	(
+		sleep 25
+		if [ -b /dev/mmcblk0p19 ]; then
+			CUR_BCB=$(dd if=/dev/mmcblk0p19 bs=13 count=1 2>/dev/null || true)
+			if [ "$CUR_BCB" = "boot-recovery" ]; then
+				dd if=/dev/zero of=/dev/mmcblk0p19 bs=2048 count=1 conv=fsync 2>/dev/null || true
+				log "BOOT_GUARD disarmed (boot healthy for 25s; cleared misc BCB)"
+			fi
+		fi
+	) &
+fi
+
 log "=== SYSTEM READY ==="
 do_shutdown() {
 	ACT="$1"

@@ -23,6 +23,63 @@ done
 if [ -b /dev/mmcblk0p40 ]; then
 	mount -t ext4 -o rw,noatime,commit=60 /dev/mmcblk0p40 /sysroot 2>/dev/kmsg || true
 	if [ -x /sysroot/sbin/init ]; then
+		# Apply any pending STAGE_UPDATE left by TWRP update-binary on /cache (mmcblk0p38)
+		if [ -b /dev/mmcblk0p38 ]; then
+			mkdir -p /tmp/cache-mnt
+			if mount -t ext4 -o rw,noatime /dev/mmcblk0p38 /tmp/cache-mnt 2>/dev/null; then
+				if [ -s /tmp/cache-mnt/pmos-update/rootfs.tar.gz ]; then
+					echo "[initramfs] Applying staged TWRP Smart Update from /cache/pmos-update..." > /dev/kmsg
+					mkdir -p /tmp/stage-rf
+					if tar -xzf /tmp/cache-mnt/pmos-update/rootfs.tar.gz -C /tmp/stage-rf 2>/dev/kmsg; then
+						# Install new kernel modules directory (keep older dirs for rollback!)
+						if [ -d /tmp/stage-rf/lib/modules ]; then
+							mkdir -p /sysroot/lib/modules
+							for kdir in /tmp/stage-rf/lib/modules/*; do
+								[ -d "$kdir" ] || continue
+								kname="$(basename "$kdir")"
+								rm -rf "/sysroot/lib/modules/$kname"
+								cp -a "$kdir" /sysroot/lib/modules/ 2>/dev/kmsg
+								echo "[initramfs] Installed /lib/modules/$kname" > /dev/kmsg
+							done
+						fi
+						# Update core init & helper scripts (preserve ALL user configs/data!)
+						if [ -f /tmp/stage-rf/sbin/init ]; then
+							cp -f /tmp/stage-rf/sbin/init /sysroot/sbin/init
+							chmod 755 /sysroot/sbin/init
+						fi
+						mkdir -p /sysroot/usr/local/bin /sysroot/usr/bin
+						for b in a007-status wifi-connect a007-debug-dump; do
+							if [ -f "/tmp/stage-rf/usr/local/bin/$b" ]; then
+								cp -f "/tmp/stage-rf/usr/local/bin/$b" "/sysroot/usr/local/bin/$b"
+								chmod 755 "/sysroot/usr/local/bin/$b"
+								ln -sf "/usr/local/bin/$b" "/sysroot/usr/bin/$b"
+							fi
+						done
+						[ -f /tmp/stage-rf/etc/a007-build.env ] && cp -f /tmp/stage-rf/etc/a007-build.env /sysroot/etc/a007-build.env
+						rm -rf /tmp/stage-rf /tmp/cache-mnt/pmos-update
+						sync
+						echo "[initramfs] Staged Smart Update APPLIED cleanly!" > /dev/kmsg
+					else
+						echo "[initramfs] WARN: Failed to extract staged rootfs.tar.gz" > /dev/kmsg
+						rm -rf /tmp/stage-rf
+					fi
+				fi
+				umount /tmp/cache-mnt 2>/dev/null || true
+			fi
+		fi
+		# Dead-man's switch (dev / BOOT_GUARD=1): arm boot-recovery BCB in misc (mmcblk0p19).
+		# If kernel panics/hangs during the first 25s, next reboot automatically enters TWRP!
+		# /sbin/init clears misc once the system confirms healthy boot.
+		if [ -b /dev/mmcblk0p19 ] && { grep -q '^DEBUG_MODE=1' /sysroot/etc/a007-build.env 2>/dev/null || grep -q '^BOOT_GUARD=1' /sysroot/etc/a007.conf 2>/dev/null; }; then
+			CUR_BCB=$(dd if=/dev/mmcblk0p19 bs=13 count=1 2>/dev/null || true)
+			if [ "$CUR_BCB" != "boot-recovery" ]; then
+				dd if=/dev/zero of=/tmp/bcb.bin bs=2048 count=1 2>/dev/null
+				printf 'boot-recovery' | dd of=/tmp/bcb.bin bs=1 conv=notrunc 2>/dev/null
+				dd if=/tmp/bcb.bin of=/dev/mmcblk0p19 bs=2048 count=1 conv=fsync 2>/dev/null || true
+				rm -f /tmp/bcb.bin
+				echo "[initramfs] BOOT_GUARD armed (misc=boot-recovery)" > /dev/kmsg
+			fi
+		fi
 		echo "[initramfs] Switching root to /dev/mmcblk0p40 (/sbin/init)..." > /dev/kmsg
 		umount /sys/fs/pstore /sys/kernel/config /tmp /run /dev/pts 2>/dev/null || true
 		mount --move /proc /sysroot/proc

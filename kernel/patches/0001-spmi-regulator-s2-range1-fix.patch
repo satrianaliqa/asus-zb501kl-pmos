@@ -1,0 +1,29 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] regulator: qcom_spmi: allow FTSMPS range 1 down to 700 mV and stay in current range
+
+On ASUS ZB501KL (MSM8928 / PM8226), aboot leaves pm8226_s2 (FTSMPS
+type=0x1c subtype=0x08) in range 1 with vset=0x73 (1.150 V NOM).
+1. Mainline ftsmps_ranges[1] enforces set_point_min_uV = 1280000, causing
+   s2 get_voltage() to fail with -EINVAL. Lower set_point_min_uV to 700000.
+2. Because range 0 and range 1 now overlap (700-1275 mV),
+   spmi_regulator_select_voltage_same_range() broke on i=0 (range 0)
+   instead of matching the active range pointer, causing a range switch
+   1->0 that briefly glitched V_out to 115*5mV=575mV (instant brownout).
+   Match &vreg->set_points->range[i] == range so s2 stays on range 1.
+
+--- a/drivers/regulator/qcom_spmi-regulator.c
++++ b/drivers/regulator/qcom_spmi-regulator.c
+@@ -527,4 +527,4 @@
+ static const struct spmi_voltage_range ftsmps_ranges[] = {
+ 	SPMI_VOLTAGE_RANGE(0,       0,  350000, 1275000, 1275000,  5000),
+-	SPMI_VOLTAGE_RANGE(1,       0, 1280000, 2040000, 2040000, 10000),
++	SPMI_VOLTAGE_RANGE(1,       0,  700000, 2040000, 2040000, 10000),
+ };
+@@ -841,5 +841,6 @@
+ 	selector = 0;
+ 	for (i = 0; i < vreg->set_points->count; i++) {
+-		if (uV >= vreg->set_points->range[i].set_point_min_uV
++		if (&vreg->set_points->range[i] == range
++		    && uV >= vreg->set_points->range[i].set_point_min_uV
+ 		    && uV <= vreg->set_points->range[i].set_point_max_uV) {
+ 			selector +=

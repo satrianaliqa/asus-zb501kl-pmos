@@ -287,19 +287,29 @@ if mount -t ext4 -o ro "$ROOT_DEV" "$PROBE" >>"$LOG" 2>&1; then
 	fi
 	umount "$PROBE" 2>/dev/null || true
 else
-	# Cannot mount as ext4: could be blank/unformatted, corrupt, or f2fs/encrypted Android
+	# Cannot mount as ext4: could be modern ext4 (pmos_root with metadata_csum_seed),
+	# blank/unformatted, corrupt, or f2fs/encrypted Android
 	FS_TYPE=""
-	command -v blkid >/dev/null 2>&1 && FS_TYPE="$(blkid "$ROOT_DEV" 2>/dev/null | sed -n 's/.*TYPE="\([^"]*\)".*/\1/p' || true)"
-	if [ -z "$FS_TYPE" ]; then
+	FS_LABEL=""
+	if command -v blkid >/dev/null 2>&1; then
+		BLKINFO="$(blkid "$ROOT_DEV" 2>/dev/null || true)"
+		FS_TYPE="$(echo "$BLKINFO" | sed -n 's/.*TYPE="\([^"]*\)".*/\1/p')"
+		FS_LABEL="$(echo "$BLKINFO" | sed -n 's/.*LABEL="\([^"]*\)".*/\1/p')"
+	fi
+	if [ "$FS_TYPE" = "ext4" ] && [ "$FS_LABEL" = "pmos_root" ]; then
+		MODE="STAGE_UPDATE"
+		ui_print "- Detected pmos_root (modern ext4 features unsupported by TWRP kernel)"
+		ui_print "- Using STAGE_UPDATE via /cache/pmos-update (applied by Linux 6.16 initramfs!)"
+	elif [ -z "$FS_TYPE" ]; then
 		MODE="FRESH"
 		NEED_MKFS=1
 		ui_print "- Blank/unformatted userdata detected -> FRESH install"
 	elif [ "$ALLOW_WIPE" = "1" ]; then
 		MODE="FRESH"
 		NEED_MKFS=1
-		ui_print "- Filesystem '$FS_TYPE' on userdata, WIPE OPT-IN active -> FRESH install"
+		ui_print "- Filesystem '$FS_TYPE' (label='$FS_LABEL') on userdata, WIPE OPT-IN active -> FRESH install"
 	else
-		abort "Non-ext4 userdata ('$FS_TYPE') detected! Preserved safely. To wipe & install, touch /cache/pmos_allow_wipe"
+		abort "Non-mountable userdata (type='$FS_TYPE', label='$FS_LABEL')! Preserved safely. To wipe & install, touch /cache/pmos_allow_wipe"
 	fi
 fi
 
@@ -380,14 +390,28 @@ if [ "$MODE" = "UPDATE" ]; then
 	sync
 	umount "$PROBE" 2>/dev/null || abort "Failed to cleanly unmount userdata after update."
 
+elif [ "$MODE" = "STAGE_UPDATE" ]; then
+	ui_print "- Staging rootfs update to /cache/pmos-update/ (zero data touched)..."
+	[ -d /cache ] && [ -w /cache ] || abort "/cache is not writable for STAGE_UPDATE!"
+	rm -rf /cache/pmos-update
+	mkdir -p /cache/pmos-update
+	cp -f "$WORK/rootfs.tar.gz" /cache/pmos-update/rootfs.tar.gz \
+		|| abort "Failed to stage rootfs.tar.gz to /cache/pmos-update/"
+	cp -f "$WORK/metadata.env" /cache/pmos-update/metadata.env 2>/dev/null || true
+	cp -f "$WORK/SHA256SUMS.txt" /cache/pmos-update/SHA256SUMS.txt 2>/dev/null || true
+	sync
+	ui_print "- Staged update OK (Linux 6.16 initramfs will apply before switch_root)"
+
 elif [ "$MODE" = "FRESH" ]; then
 	ui_print "- Running FRESH postmarketOS installation..."
 	if [ "$NEED_MKFS" = "1" ]; then
 		if command -v mke2fs >/dev/null 2>&1; then
-			mke2fs -t ext4 -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
+			mke2fs -t ext4 -O ^metadata_csum_seed,^orphan_file -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
+				|| mke2fs -t ext4 -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
 				|| abort "mke2fs failed on $ROOT_DEV"
 		elif command -v mkfs.ext4 >/dev/null 2>&1; then
-			mkfs.ext4 -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
+			mkfs.ext4 -O ^metadata_csum_seed,^orphan_file -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
+				|| mkfs.ext4 -F -L pmos_root -m 1 "$ROOT_DEV" >>"$LOG" 2>&1 \
 				|| abort "mkfs.ext4 failed on $ROOT_DEV"
 		else
 			abort "Neither mke2fs nor mkfs.ext4 found in TWRP!"

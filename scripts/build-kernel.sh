@@ -38,6 +38,15 @@ for p in "$REPO_ROOT"/kernel/patches/*.patch; do
 		echo "  (already applied or skipped)"
 	fi
 done
+# Verify critical patches applied cleanly
+grep -qE "SPMI_VOLTAGE_RANGE\(1,[[:space:]]*0,[[:space:]]*700000,[[:space:]]*2040000,[[:space:]]*2040000,[[:space:]]*10000\)" "$KSRC/drivers/regulator/qcom_spmi-regulator.c" \
+	|| { echo "ERROR: 0001-spmi-regulator-s2-range1-fix.patch range1 failed!" >&2; exit 1; }
+grep -q "set_points->range\[i\] == range" "$KSRC/drivers/regulator/qcom_spmi-regulator.c" \
+	|| { echo "ERROR: 0001-spmi-regulator-s2-range1-fix.patch same_range failed!" >&2; exit 1; }
+grep -q "POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR" "$KSRC/drivers/power/supply/qcom_smbb.c" \
+	|| { echo "ERROR: 0002-smbb-charge-behaviour.patch failed!" >&2; exit 1; }
+grep -q "VADC_CHAN_VOLT(VBAT_SNS, 1, SCALE_DEFAULT)" "$KSRC/drivers/iio/adc/qcom-spmi-vadc.c" \
+	|| { echo "ERROR: 0003-vadc-zb501kl-scaling.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="

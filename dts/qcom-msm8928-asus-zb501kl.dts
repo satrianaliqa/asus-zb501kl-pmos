@@ -117,20 +117,91 @@
 	status = "okay";
 };
 
+&pm8226_spmi_regulators {
+	pm8226_s2: s2 {
+		/* Stock MSM8928 8226_s2 (vdd-apc): keep >= aboot 1.15V NOM, max 1.35V */
+		regulator-min-microvolt = <1150000>;
+		regulator-max-microvolt = <1350000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
 &cpu0 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu1 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu2 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu3 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
+};
+
+/*
+ * Full MSM8928 CPU OPP table (300 MHz - 1401.6 MHz) using PM8226 S2 RANGE 1
+ * (10 mV exact steps, guaranteed range-locked by 0001-spmi-regulator-s2-range1-fix.patch).
+ * Never drops below aboot's known-good 1.150 V NOM; max matches stock 8226_s2 (1.350 V).
+ */
+&cpu_opp_table {
+	opp-300000000 {
+		opp-hz = /bits/ 64 <300000000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-384000000 {
+		opp-hz = /bits/ 64 <384000000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-600000000 {
+		opp-hz = /bits/ 64 <600000000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-787200000 {
+		opp-hz = /bits/ 64 <787200000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-998400000 {
+		opp-hz = /bits/ 64 <998400000>;
+		opp-microvolt = <1250000>;
+	};
+
+	opp-1094400000 {
+		opp-hz = /bits/ 64 <1094400000>;
+		opp-microvolt = <1280000>;
+	};
+
+	opp-1190400000 {
+		opp-hz = /bits/ 64 <1190400000>;
+		opp-microvolt = <1300000>;
+	};
+
+	opp-1305600000 {
+		opp-hz = /bits/ 64 <1305600000>;
+		opp-microvolt = <1320000>;
+	};
+
+	opp-1344000000 {
+		opp-hz = /bits/ 64 <1344000000>;
+		opp-microvolt = <1340000>;
+	};
+
+	opp-1401600000 {
+		opp-hz = /bits/ 64 <1401600000>;
+		opp-microvolt = <1350000>;
+	};
 };
 
 /*
@@ -502,4 +573,68 @@
 	extcon = <&smbb>;
 	v1p8-supply = <&pm8226_l10>;
 	v3p3-supply = <&pm8226_l20>;
+};
+
+/*
+ * Expose remaining MSM8928 TSENS die sensors for complete thermal telemetry
+ * (cpu0-thermal uses tsens 5, cpu1-thermal uses tsens 2 in qcom-msm8226.dtsi).
+ */
+/ {
+	thermal-zones {
+		tsens0-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 0>;
+
+			trips {
+				tsens0_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		tsens1-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 1>;
+
+			trips {
+				tsens1_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		tsens3-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 3>;
+
+			trips {
+				tsens3_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		tsens4-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 4>;
+
+			trips {
+				tsens4_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+	};
 };
