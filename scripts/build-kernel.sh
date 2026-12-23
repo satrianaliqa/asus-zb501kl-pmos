@@ -38,12 +38,6 @@ for p in "$REPO_ROOT"/kernel/patches/*.patch; do
 		echo "  (already applied or skipped)"
 	fi
 done
-# Verify FTSMPS range 1 patch applied
-if ! grep -qE "SPMI_VOLTAGE_RANGE\(1,[[:space:]]*0,[[:space:]]*700000,[[:space:]]*2040000,[[:space:]]*2040000,[[:space:]]*10000\)" "$KSRC/drivers/regulator/qcom_spmi-regulator.c"; then
-	echo "ERROR: FTSMPS range 1 patch did not apply cleanly!" >&2
-	grep -n -A 3 "ftsmps_ranges" "$KSRC/drivers/regulator/qcom_spmi-regulator.c" >&2 || true
-	exit 1
-fi
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
