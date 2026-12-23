@@ -1,12 +1,38 @@
 From: satrianaliqa <satrianaliqa0805@gmail.com>
-Subject: [PATCH] media: venus: add Qualcomm MSM8226/MSM8928 resource table
+Subject: [PATCH] media: venus: add Qualcomm MSM8226/MSM8928 resource table & ioremap fix
 
-Add qcom,msm8226-venus support (HFI v1, 160 MHz max vcodec0 clock,
-exact register presets from stock ZB501KL DTB, 352800 MB/s max load).
+1. Add qcom,msm8226-venus support (HFI v1, 160 MHz max vcodec0 clock,
+   exact register presets from stock ZB501KL DTB, 352800 MB/s max load).
+2. Use devm_ioremap() on qcom,msm8226-venus so [mem 0xfdc00000-0xfdcfefff]
+   does not fail with -EBUSY against venus_iommu CB0 at 0xfdc8c000.
 
---- a/drivers/media/platform/qcom/venus/core.c	2026-12-23 17:42:08.678968297 +0700
-+++ b/drivers/media/platform/qcom/venus/core.c	2026-12-23 17:42:08.709762207 +0700
-@@ -645,6 +645,43 @@
+--- a/drivers/media/platform/qcom/venus/core.c	2026-12-23 19:58:27.584599541 +0700
++++ b/drivers/media/platform/qcom/venus/core.c	2026-12-23 19:58:27.618969111 +0700
+@@ -381,9 +381,20 @@
+ 
+ 	core->dev = dev;
+ 
+-	core->base = devm_platform_ioremap_resource(pdev, 0);
+-	if (IS_ERR(core->base))
+-		return PTR_ERR(core->base);
++	if (of_device_is_compatible(dev->of_node, "qcom,msm8226-venus")) {
++		/* Avoid -EBUSY with venus_iommu context bank at 0xfdc8c000 inside 0xfdc00000..0xfdcfefff */
++		struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++
++		if (!res)
++			return -EINVAL;
++		core->base = devm_ioremap(dev, res->start, resource_size(res));
++		if (!core->base)
++			return -ENOMEM;
++	} else {
++		core->base = devm_platform_ioremap_resource(pdev, 0);
++		if (IS_ERR(core->base))
++			return PTR_ERR(core->base);
++	}
+ 
+ 	core->video_path = devm_of_icc_get(dev, "video-mem");
+ 	if (IS_ERR(core->video_path))
+@@ -645,6 +656,43 @@
  	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)
  };
  
@@ -50,7 +76,7 @@ exact register presets from stock ZB501KL DTB, 352800 MB/s max load).
  static const struct freq_tbl msm8916_freq_table[] = {
  	{ 352800, 228570000 },	/* 1920x1088 @ 30 + 1280x720 @ 30 */
  	{ 244800, 160000000 },	/* 1920x1088 @ 30 */
-@@ -1058,6 +1095,7 @@
+@@ -1058,6 +1106,7 @@
  };
  
  static const struct of_device_id venus_dt_match[] = {
