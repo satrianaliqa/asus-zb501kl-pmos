@@ -81,6 +81,7 @@ jobs:
           ls -lh out/
           test -s out/qcom-msm8928-asus-zb501kl.dtb
           test -s out/boot-zb501kl-dev.img
+          test -s out/zb501kl-pmos-dev.zip
           test -s out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
 
@@ -93,5 +94,6 @@ jobs:
             out/boot-zb501kl-dev.img
             out/initramfs-zb501kl-dev.cpio.gz
             out/zb501kl-rootfs-dev.tar.gz
+            out/zb501kl-pmos-dev.zip
             out/SHA256SUMS.txt
           retention-days: 14

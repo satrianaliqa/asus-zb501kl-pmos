@@ -262,8 +262,11 @@ EOF
 	ROOTFS_OUT="$OUT_DIR/zb501kl-rootfs-${BUILD_PROFILE}.tar.gz"
 	tar --numeric-owner --owner=0 --group=0 -czf "$ROOTFS_OUT" -C "$RF" .
 	echo "Built rootfs: $ROOTFS_OUT ($(wc -c < "$ROOTFS_OUT") bytes)"
+
+	# 7b. Build Smart TWRP Flashable ZIP
+	"$REPO_ROOT/scripts/build-twrp-zip.sh" "$BUILD_PROFILE" "$OUT_DIR" "$KVER" "$DEBUG_MODE"
 fi
 
 # 8. Checksums
-(cd "$OUT_DIR" && sha256sum qcom-msm8928-asus-zb501kl.dtb "boot-zb501kl-${BUILD_PROFILE}.img" "initramfs-zb501kl-${BUILD_PROFILE}.cpio.gz" $([ -f "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz" ] && echo "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz") > SHA256SUMS.txt)
+(cd "$OUT_DIR" && sha256sum qcom-msm8928-asus-zb501kl.dtb "boot-zb501kl-${BUILD_PROFILE}.img" "initramfs-zb501kl-${BUILD_PROFILE}.cpio.gz" $([ -f "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz" ] && echo "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz") $([ -f "zb501kl-pmos-${BUILD_PROFILE}.zip" ] && echo "zb501kl-pmos-${BUILD_PROFILE}.zip") > SHA256SUMS.txt)
 cat "$OUT_DIR/SHA256SUMS.txt"

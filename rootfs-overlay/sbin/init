@@ -49,7 +49,8 @@ if [ -d /sys/fs/pstore ] && [ -n "$(ls -A /sys/fs/pstore 2>/dev/null)" ]; then
 fi
 
 # 1. Load core modules (idempotent; skip if already loaded by initramfs)
-MODDIR=/lib/modules/6.16.12
+MODDIR="/lib/modules/$(uname -r)"
+[ -d "$MODDIR" ] || MODDIR="$(ls -d /lib/modules/* 2>/dev/null | head -n 1)"
 load_mod() {
 	base="${1%.ko}"
 	base_us=$(echo "$base" | tr '-' '_')

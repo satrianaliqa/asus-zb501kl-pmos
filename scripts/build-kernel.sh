@@ -47,6 +47,14 @@ if [ -f "$REPO_ROOT/kernel/configs/zb501kl.fragment" ]; then
 		"$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KBUILD" \
 		"$KBUILD/.config" "$REPO_ROOT/kernel/configs/zb501kl.fragment"
 	make -C "$KSRC" O="$KBUILD" ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
+	# Guard against silent Kconfig dependency drops for critical headless features
+	for sym in CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_TUN CONFIG_VLAN_8021Q CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG; do
+		if ! grep -qE "^${sym}=[ym]$" "$KBUILD/.config"; then
+			echo "ERROR: Required kernel symbol ${sym} was dropped by olddefconfig!" >&2
+			grep "^# ${sym} is not set" "$KBUILD/.config" >&2 || true
+			exit 1
+		fi
+	done
 fi
 
 # 3. Compile zImage and modules
