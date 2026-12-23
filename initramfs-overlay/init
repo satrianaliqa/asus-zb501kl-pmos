@@ -23,6 +23,19 @@ done
 if [ -b /dev/mmcblk0p40 ]; then
 	mount -t ext4 -o rw,noatime,commit=60 /dev/mmcblk0p40 /sysroot 2>/dev/kmsg || true
 	if [ -x /sysroot/sbin/init ]; then
+		# Dead-man's switch (dev / BOOT_GUARD=1): arm boot-recovery BCB in misc (mmcblk0p19).
+		# If kernel panics/hangs during the first 25s, next reboot automatically enters TWRP!
+		# /sbin/init clears misc once the system confirms healthy boot.
+		if [ -b /dev/mmcblk0p19 ] && { grep -q '^DEBUG_MODE=1' /sysroot/etc/a007-build.env 2>/dev/null || grep -q '^BOOT_GUARD=1' /sysroot/etc/a007.conf 2>/dev/null; }; then
+			CUR_BCB=$(dd if=/dev/mmcblk0p19 bs=13 count=1 2>/dev/null || true)
+			if [ "$CUR_BCB" != "boot-recovery" ]; then
+				dd if=/dev/zero of=/tmp/bcb.bin bs=2048 count=1 2>/dev/null
+				printf 'boot-recovery' | dd of=/tmp/bcb.bin bs=1 conv=notrunc 2>/dev/null
+				dd if=/tmp/bcb.bin of=/dev/mmcblk0p19 bs=2048 count=1 conv=fsync 2>/dev/null || true
+				rm -f /tmp/bcb.bin
+				echo "[initramfs] BOOT_GUARD armed (misc=boot-recovery)" > /dev/kmsg
+			fi
+		fi
 		echo "[initramfs] Switching root to /dev/mmcblk0p40 (/sbin/init)..." > /dev/kmsg
 		umount /sys/fs/pstore /sys/kernel/config /tmp /run /dev/pts 2>/dev/null || true
 		mount --move /proc /sysroot/proc

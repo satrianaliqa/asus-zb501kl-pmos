@@ -6,7 +6,7 @@ vchg_sns (channel 2), vbat_sns (channel 6), and xo_therm (channel 0xb2).
 
 --- a/drivers/iio/adc/qcom-spmi-vadc.c
 +++ b/drivers/iio/adc/qcom-spmi-vadc.c
-@@ -561,11 +561,11 @@
+@@ -561,10 +561,10 @@
  	VADC_CHAN_VOLT(USBIN, 4, SCALE_DEFAULT)
  	VADC_CHAN_VOLT(DCIN, 4, SCALE_DEFAULT)
 -	VADC_CHAN_NO_SCALE(VCHG_SNS, 3)

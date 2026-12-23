@@ -8,7 +8,7 @@ directly with zero trickle wear for 24/7 headless server deployments.
 
 --- a/drivers/power/supply/qcom_smbb.c
 +++ b/drivers/power/supply/qcom_smbb.c
-@@ -653,6 +653,16 @@
+@@ -653,6 +653,15 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
  		val->intval = 3000000; /* single-cell li-ion low end */
  		break;
@@ -24,7 +24,7 @@ directly with zero trickle wear for 24/7 headless server deployments.
  	default:
  		rc = -EINVAL;
  		break;
-@@ -676,6 +686,15 @@
+@@ -676,6 +685,14 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		rc = smbb_charger_attr_write(chg, ATTR_BAT_VMAX, val->intval);
  		break;
@@ -39,7 +39,7 @@ directly with zero trickle wear for 24/7 headless server deployments.
  	default:
  		rc = -EINVAL;
  		break;
-@@ -691,6 +710,7 @@
+@@ -691,6 +708,7 @@
  	switch (psp) {
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
@@ -47,7 +47,7 @@ directly with zero trickle wear for 24/7 headless server deployments.
  		return 1;
  	default:
  		return 0;
-@@ -712,6 +732,7 @@
+@@ -712,6 +730,7 @@
  	POWER_SUPPLY_PROP_VOLTAGE_MAX,
  	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
  	POWER_SUPPLY_PROP_TECHNOLOGY,
@@ -55,7 +55,7 @@ directly with zero trickle wear for 24/7 headless server deployments.
  };
  
  static const struct reg_off_mask_default {
-@@ -762,6 +783,8 @@
+@@ -762,5 +781,7 @@
  	.properties = smbb_battery_properties,
  	.num_properties = ARRAY_SIZE(smbb_battery_properties),
 +	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
