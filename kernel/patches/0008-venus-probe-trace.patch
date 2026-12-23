@@ -1,0 +1,93 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] media: venus: temporary probe trace for MSM8928 -EINVAL diagnosis
+
+Logs the exact return value of each step in venus_probe() and venus_boot().
+
+--- a/drivers/media/platform/qcom/venus/core.c	2026-12-23 20:22:49.225706134 +0700
++++ b/drivers/media/platform/qcom/venus/core.c	2026-12-23 20:22:49.247106664 +0700
+@@ -420,11 +420,13 @@
+ 
+ 	if (core->pm_ops->core_get) {
+ 		ret = core->pm_ops->core_get(core);
++		dev_info(dev, "venus-trace: core_get=%d\n", ret);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 
+ 	ret = dma_set_mask_and_coherent(dev, core->res->dma_mask);
++	dev_info(dev, "venus-trace: dma_set_mask=%d\n", ret);
+ 	if (ret)
+ 		goto err_core_put;
+ 
+@@ -436,6 +438,7 @@
+ 	init_waitqueue_head(&core->sys_err_done);
+ 
+ 	ret = hfi_create(core, &venus_core_ops);
++	dev_info(dev, "venus-trace: hfi_create=%d\n", ret);
+ 	if (ret)
+ 		goto err_core_put;
+ 
+@@ -456,6 +459,7 @@
+ 	pm_runtime_enable(dev);
+ 
+ 	ret = pm_runtime_get_sync(dev);
++	dev_info(dev, "venus-trace: pm_runtime_get_sync=%d\n", ret);
+ 	if (ret < 0)
+ 		goto err_runtime_disable;
+ 
+@@ -470,26 +474,32 @@
+ 		goto err_remove_dynamic_nodes;
+ 
+ 	ret = venus_firmware_init(core);
++	dev_info(dev, "venus-trace: firmware_init=%d use_tz=%d\n", ret, core->use_tz);
+ 	if (ret)
+ 		goto err_of_depopulate;
+ 
+ 	ret = venus_boot(core);
++	dev_info(dev, "venus-trace: boot=%d\n", ret);
+ 	if (ret)
+ 		goto err_firmware_deinit;
+ 
+ 	ret = hfi_core_resume(core, true);
++	dev_info(dev, "venus-trace: hfi_core_resume=%d\n", ret);
+ 	if (ret)
+ 		goto err_venus_shutdown;
+ 
+ 	ret = hfi_core_init(core);
++	dev_info(dev, "venus-trace: hfi_core_init=%d\n", ret);
+ 	if (ret)
+ 		goto err_venus_shutdown;
+ 
+ 	ret = venus_enumerate_codecs(core, VIDC_SESSION_TYPE_DEC);
++	dev_info(dev, "venus-trace: enum_dec=%d\n", ret);
+ 	if (ret)
+ 		goto err_core_deinit;
+ 
+ 	ret = venus_enumerate_codecs(core, VIDC_SESSION_TYPE_ENC);
++	dev_info(dev, "venus-trace: enum_enc=%d\n", ret);
+ 	if (ret)
+ 		goto err_core_deinit;
+ 
+--- a/drivers/media/platform/qcom/venus/firmware.c	2026-12-23 20:22:49.209039167 +0700
++++ b/drivers/media/platform/qcom/venus/firmware.c	2026-12-23 20:22:49.269641836 +0700
+@@ -227,15 +227,18 @@
+ 
+ 	ret = venus_load_fw(core, fwpath, &mem_phys, &mem_size);
+ 	if (ret) {
+-		dev_err(dev, "fail to load video firmware\n");
++		dev_err(dev, "fail to load video firmware (%d)\n", ret);
+ 		return -EINVAL;
+ 	}
+ 
+ 	core->fw.mem_size = mem_size;
+ 	core->fw.mem_phys = mem_phys;
+ 
+-	if (core->use_tz)
++	dev_info(dev, "venus-trace: load_fw ok phys=%pa size=%#zx fw=%s\n", &mem_phys, mem_size, fwpath);
++	if (core->use_tz) {
+ 		ret = qcom_scm_pas_auth_and_reset(VENUS_PAS_ID);
++		dev_info(dev, "venus-trace: pas_auth_and_reset(9)=%d\n", ret);
++	}
+ 	else
+ 		ret = venus_boot_no_tz(core, mem_phys, mem_size);
+ 
