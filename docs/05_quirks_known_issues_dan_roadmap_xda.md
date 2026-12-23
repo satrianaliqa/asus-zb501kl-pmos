@@ -41,23 +41,26 @@ Dokumen ini mencatat bug yang **sudah berhasil diperbaiki**, peringatan non-fata
 
 Target lanjutan pada branch `dev` (**rilis stabil `v1.1-prod` di `main` / `latest-prod` tetap dibekukan & tidak disentuh**):
 
-1. **[In Progress] HW Video Encoder/Decoder (`Venus` → `/dev/video*` M2M):**
-   - Tambah `qcom,msm8226-venus` (`msm8226_res`, HFI v1, `max_load = 352800`, `160 MHz` max dari `stock_dtb2.dts`) di `drivers/media/platform/qcom/venus/core.c`.
-   - Aktifkan `CONFIG_QCOM_IOMMU=y` (`qcom,msm-iommu-v1`) menggantikan `CONFIG_MSM_IOMMU=y` (APQ8064).
-   - Wire `venus_iommu@fdc84000` (`venus_ns` `0xfdc8c000`, `qcom,ctx-asid = <0>`) + `venus@fdc00000` (`venus_region@f500000`, `qcom/msm8926/zb501kl/venus.mdt`) di DTS.
-   - Verifikasi `v4l2-ctl --list-devices` & uji encode/decode HW via `ffmpeg` (plus fallback software `ffmpeg`/`x264`).
-2. **[Planned — setelah #1 & #4] Kamera Depan (`OV5695`, 5 MP → `/dev/video*`):**
+1. **[In Progress — Diagnostik HW Selesai] HW Video Encoder/Decoder (`Venus` → `/dev/video*` M2M):**
+   - `0005-venus-msm8226-support.patch` (`qcom,msm8226-venus`, HFI v1, max `160 MHz`, preset register dari `stock_dtb2.dts`) & `CONFIG_QCOM_IOMMU=y` + `0007-qcom-iommu-pm-runtime-before-populate.patch` sudah ter-compile bersih.
+   - `venus.mdt` terverifikasi `0x4ff020` bytes (pas di `venus_region@f500000`, 5 MiB).
+   - **Temuan hardware live (`46ccb4b`):**
+     - `0xfdce0000` (`WRAPPER_HW_VERSION`) merespons **`0x10030002`** (Venus 1.3.2!) & `0xfdce0004` (`WRAPPER_CLOCK_CONFIG`) = `0x1fff0007`.
+     - `0xfdc8c000` (`venus_ns` CB0) **dan** `0xfdc80000` (`VBIF`) sama-sama memicu *bus hang/watchdog reset* meskipun `VENUS0_RESET=0`, `VENUS0_GDSC=ON`, `VCODEC0/AHB/AXI=ON`, `mmss_misc_ahb_clk=ON`, dan `mmss_mmssnoc_bto_ahb_clk=ON`.
+     - `venus_iommu` & `venus` sengaja di-set `status = "disabled"` di DTS agar boot tetap 100% aman. Langkah berikutnya: uji `qcom_scm_restore_sec_cfg(0, 0)` (TZ `TZ.BF.2.2-2.2.0074`, `SB=Y`) secara aman lewat `debugfs` trigger (tanpa auto-probe saat boot) dengan `VCODEC0/AHB/AXI` aktif.
+     - Fallback software sudah siap & terpasang di A007 (`ffmpeg 9.1` + `libx264` + `v4l-utils`).
+2. **[Planned — setelah #1 selesai] Kamera Depan (`OV5695`, 5 MP → `/dev/video*`):**
    - Cek kompatibilitas `CAMSS_8x16` di `drivers/media/platform/qcom/camss/camss.c` untuk MSM8226 (`VFE40` `0xfda10000`, `ISPIF` `0xfda0a000`, `CSID1` `0xfda08400`, `CSIPHY1` `0xfda0b000`).
    - Wire `camss` + `cci` + `ov5695@6c` (MCLK GPIO `26`, reset GPIO `37`, `cam_vdig=1.2V`, `cam_vio=1.8V`, `cam_vana=2.85V`, lane mask `0x03`) di DTS.
    - Driver `drivers/media/i2c/ov5695.c` sudah ada di Linux 6.16; uji capture via `media-ctl` + `v4l2-ctl`.
-3. **[Planned — setelah #1 & #4] Kamera Belakang (`OV13850`, 13 MP) & Audio Internal (`WCD9306` Tapan):**
+3. **[Planned — setelah #1 selesai] Kamera Belakang (`OV13850`, 13 MP) & Audio Internal (`WCD9306` Tapan):**
    - Port/adaptasi driver `ov13850.c` (slave `0x20`, ID `0xd850`, reset GPIO `28`, CSIPHY0/CSID0, actuator `0x18`, EEPROM `0x13`) dari downstream atau adaptasi `ov13858.c`.
    - Port driver ASoC `wcd9306` (Tapan) + machine driver `msm8226-tapan` (`slim@fe12f000`, reset GPIO `72`, MCLK `pm8226` GPIO 1, SPKR VDD `pm8226` GPIO 2, `apr_audio_svc` + `q6afe`/`q6asm`/`q6adm`). Fallback langsung: `snd-usb-audio` (USB Audio Class).
    - Lengkapi skrip ekstraksi firmware signed untuk `adsp.*`, `venus.*`, dan `sns.reg` (jangan commit binary proprietary ke git).
-4. **[In Progress] Idle Power Win — Gate `mdss` & evaluasi `venus0` GenPD:**
-   - Investigasi kenapa 8 clock `mdss_*` (`mdss_mdp_clk=200MHz`, `mdss_mdp_lut_clk=200MHz`, `mdss_axi_clk=100MHz`, `mdss_ahb_clk=80MHz`, `mdss_vsync_clk`, `mdss_esc0_clk`, `mdss_byte0_clk`, `mdss_pclk0_clk`) & `mdss` GenPD tetap `on` (karena `mmcc-msm8974` menunggu `rpmcc` sehingga deferred probe melewati `clk_disable_unused` & `genpd_power_off_unused`).
-   - Matikan 8 clock `mdss_*` & collapse `mdss_gdsc` (`0x2304`) hanya saat `qcom,mdss` disabled (headless) sebelum `qcom_cc_really_probe()`.
-   - Evaluasi `venus0_gdsc` (`.pwrsts = PWRSTS_ON` upstream — tidak mendukung collapse power di driver mainline; tetap dikelola runtime PM reset oleh driver Venus).
+4. **[DONE & VERIFIED @ `46ccb4b`] Idle Power Win — Gate `mdss` & `venus0` GenPD:**
+   - Akar masalah: `mmcc-msm8974` deferred-probe di belakang `rpmcc` sehingga melewati `clk_disable_unused()` & `genpd_power_off_unused()`.
+   - Solusi: `0006-mmcc-msm8226-headless-mdss-gate.patch` mematikan 8 branch clock `mdss_*` (`byte0`, `pclk0`, `esc0`, `vsync`, `mdp_lut`, `mdp`, `axi`, `ahb`) dan meng-collapse `mdss_gdsc` (`0x2304: 0xa0282000 → 0x00282001`) saat `qcom,mdss` disabled (headless) sebelum `qcom_cc_really_probe()`.
+   - Verifikasi live: **semua 10 power domain** di `pm_genpd_summary` (`cx_vfc`, `cx_ao`, `cx`, `oxili_cx`, `camss_vfe`, `camss_jpeg`, `mdss`, `venus0`, `usb_hs_hsic`) = **`off-0`**, dan seluruh 8 clock `mdss_*` = **`N`**.
 
 ## 5. Checklist Publikasi GitHub / XDA
 
