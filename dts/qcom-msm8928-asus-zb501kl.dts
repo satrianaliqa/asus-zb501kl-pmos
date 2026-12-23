@@ -117,20 +117,91 @@
 	status = "okay";
 };
 
+&pm8226_spmi_regulators {
+	pm8226_s2: s2 {
+		/* Stock MSM8928 8226_s2 (vdd-apc): 0.90V - 1.35V */
+		regulator-min-microvolt = <900000>;
+		regulator-max-microvolt = <1350000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
 &cpu0 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu1 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu2 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu3 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
+};
+
+/*
+ * Unlock full MSM8928 CPU OPP range (300 MHz - 1401.6 MHz) with conservative
+ * stock-safe PM8226 S2 voltages (SVS 1.05V, NOM 1.15V, TURBO up to 1.35V).
+ * Matches stock_dtb2.dts qcom,cpufreq-table & 8226_s2 max (1.35V).
+ */
+&cpu_opp_table {
+	opp-300000000 {
+		opp-hz = /bits/ 64 <300000000>;
+		opp-microvolt = <1050000>;
+	};
+
+	opp-384000000 {
+		opp-hz = /bits/ 64 <384000000>;
+		opp-microvolt = <1050000>;
+	};
+
+	opp-600000000 {
+		opp-hz = /bits/ 64 <600000000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-787200000 {
+		opp-hz = /bits/ 64 <787200000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-998400000 {
+		opp-hz = /bits/ 64 <998400000>;
+		opp-microvolt = <1250000>;
+	};
+
+	opp-1094400000 {
+		opp-hz = /bits/ 64 <1094400000>;
+		opp-microvolt = <1280000>;
+	};
+
+	opp-1190400000 {
+		opp-hz = /bits/ 64 <1190400000>;
+		opp-microvolt = <1300000>;
+	};
+
+	opp-1305600000 {
+		opp-hz = /bits/ 64 <1305600000>;
+		opp-microvolt = <1325000>;
+	};
+
+	opp-1344000000 {
+		opp-hz = /bits/ 64 <1344000000>;
+		opp-microvolt = <1340000>;
+	};
+
+	opp-1401600000 {
+		opp-hz = /bits/ 64 <1401600000>;
+		opp-microvolt = <1350000>;
+	};
 };
 
 /*
