@@ -7,23 +7,25 @@ hardware video codecs and CAMSS camera subsystems.
 2. Allow VIDEO_QCOM_CAMSS when IOMMU_API is enabled (IOMMU_DMA is
    promptless and not selected by default on 32-bit ARM).
 
---- a/drivers/media/platform/qcom/venus/Kconfig
-+++ b/drivers/media/platform/qcom/venus/Kconfig
-@@ -1,6 +1,6 @@
- config VIDEO_QCOM_VENUS
+--- a/drivers/media/platform/qcom/venus/Kconfig	2026-12-23 15:38:57.072837091 +0700
++++ b/drivers/media/platform/qcom/venus/Kconfig	2026-12-23 15:38:58.248121986 +0700
+@@ -2,7 +2,7 @@
  	tristate "Qualcomm Venus V4L2 encoder/decoder driver"
  	depends on V4L_MEM2MEM_DRIVERS
  	depends on VIDEO_DEV && QCOM_SMEM
 -	depends on (ARCH_QCOM && ARM64 && IOMMU_API) || COMPILE_TEST
 +	depends on (ARCH_QCOM && (ARM || ARM64) && IOMMU_API) || COMPILE_TEST
  	select OF_DYNAMIC if ARCH_QCOM
---- a/drivers/media/platform/qcom/camss/Kconfig
-+++ b/drivers/media/platform/qcom/camss/Kconfig
-@@ -1,6 +1,6 @@
- config VIDEO_QCOM_CAMSS
+ 	select QCOM_MDT_LOADER if ARCH_QCOM
+ 	select QCOM_SCM
+--- a/drivers/media/platform/qcom/camss/Kconfig	2026-12-23 15:38:58.239523496 +0700
++++ b/drivers/media/platform/qcom/camss/Kconfig	2026-12-23 15:38:58.249277072 +0700
+@@ -2,7 +2,7 @@
  	tristate "Qualcomm V4L2 Camera Subsystem driver"
  	depends on V4L_PLATFORM_DRIVERS
  	depends on VIDEO_DEV
 -	depends on (ARCH_QCOM && IOMMU_DMA) || COMPILE_TEST
 +	depends on (ARCH_QCOM && (IOMMU_DMA || IOMMU_API)) || COMPILE_TEST
  	select MEDIA_CONTROLLER
+ 	select VIDEO_V4L2_SUBDEV_API
+ 	select VIDEOBUF2_DMA_SG
