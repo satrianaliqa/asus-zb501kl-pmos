@@ -54,11 +54,18 @@ MODDIR="/lib/modules/$(uname -r)"
 load_mod() {
 	base="${1%.ko}"
 	base_us=$(echo "$base" | tr '-' '_')
+	base_hy=$(echo "$base" | tr '_' '-')
 	if grep -q "^${base_us} " /proc/modules 2>/dev/null; then
 		return 0
 	fi
-	if [ -f "$MODDIR/$1" ]; then
-		insmod "$MODDIR/$1" 2>>"$LOG" || log "insmod $1 WARN"
+	if [ -f "$MODDIR/${base}.ko" ]; then
+		insmod "$MODDIR/${base}.ko" 2>>"$LOG" || log "insmod ${base}.ko WARN"
+	elif [ -f "$MODDIR/${base_hy}.ko" ]; then
+		insmod "$MODDIR/${base_hy}.ko" 2>>"$LOG" || log "insmod ${base_hy}.ko WARN"
+	elif [ -f "$MODDIR/${base_us}.ko" ]; then
+		insmod "$MODDIR/${base_us}.ko" 2>>"$LOG" || log "insmod ${base_us}.ko WARN"
+	elif command -v modprobe >/dev/null 2>&1; then
+		modprobe "$base_us" 2>/dev/null || modprobe "$base_hy" 2>/dev/null || true
 	fi
 }
 
