@@ -547,6 +547,7 @@
 		clock-names = "iface", "bus";
 		power-domains = <&mmcc VENUS0_GDSC>;
 		qcom,iommu-secure-id = <0>;
+		status = "disabled"; /* enable after isolating qcom_scm_restore_sec_cfg(0,0) hang */
 
 		/* venus_ns (CB0 at 0xfdc8c000) */
 		iommu-ctx@8000 {
@@ -570,6 +571,7 @@
 		memory-region = <&venus_region>;
 		firmware-name = "qcom/msm8926/zb501kl/venus.mdt";
 		operating-points-v2 = <&venus_opp_table>;
+		status = "disabled"; /* enable together with venus_iommu */
 
 		video-decoder {
 			compatible = "venus-decoder";
