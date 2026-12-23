@@ -117,6 +117,16 @@
 	status = "okay";
 };
 
+&pm8226_spmi_regulators {
+	pm8226_s2: s2 {
+		/* Stage 1 safe probe: keep >= aboot's 1.15V NOM, max 1.35V stock 8226_s2 */
+		regulator-min-microvolt = <1150000>;
+		regulator-max-microvolt = <1350000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
 &cpu0 {
 	clock-frequency = <787200000>;
 };
@@ -502,4 +512,68 @@
 	extcon = <&smbb>;
 	v1p8-supply = <&pm8226_l10>;
 	v3p3-supply = <&pm8226_l20>;
+};
+
+/*
+ * Expose remaining MSM8928 TSENS die sensors for complete thermal telemetry
+ * (cpu0-thermal uses tsens 5, cpu1-thermal uses tsens 2 in qcom-msm8226.dtsi).
+ */
+/ {
+	thermal-zones {
+		tsens0-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 0>;
+
+			trips {
+				tsens0_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		tsens1-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 1>;
+
+			trips {
+				tsens1_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		tsens3-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 3>;
+
+			trips {
+				tsens3_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+
+		tsens4-thermal {
+			polling-delay-passive = <500>;
+			polling-delay = <2000>;
+			thermal-sensors = <&tsens 4>;
+
+			trips {
+				tsens4_crit: trip0 {
+					temperature = <110000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+		};
+	};
 };

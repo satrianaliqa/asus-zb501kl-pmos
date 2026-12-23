@@ -1,0 +1,65 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] power: supply: qcom_smbb: expose charge_behaviour for hardware bypass charging
+
+Expose POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR (auto / inhibit-charge) on
+smbb-bif wired directly to SMBB_CHG_CTRL CTRL_EN (BIT(7)). Setting
+inhibit-charge disables the battery charging FET so USB powers vph_pwr
+directly with zero trickle wear for 24/7 headless server deployments.
+
+--- a/drivers/power/supply/qcom_smbb.c
++++ b/drivers/power/supply/qcom_smbb.c
+@@ -653,6 +653,16 @@
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
+ 		val->intval = 3000000; /* single-cell li-ion low end */
+ 		break;
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR: {
++		unsigned int ctrl = 0;
++		rc = regmap_read(chg->regmap, chg->addr + SMBB_CHG_CTRL, &ctrl);
++		if (!rc)
++			val->intval = (ctrl & CTRL_EN) ?
++				POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO :
++				POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
++		break;
++	}
+ 	default:
+ 		rc = -EINVAL;
+ 		break;
+@@ -676,6 +686,15 @@
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+ 		rc = smbb_charger_attr_write(chg, ATTR_BAT_VMAX, val->intval);
+ 		break;
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
++		if (val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO)
++			rc = regmap_update_bits(chg->regmap, chg->addr + SMBB_CHG_CTRL, CTRL_EN, CTRL_EN);
++		else if (val->intval == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
++			rc = regmap_update_bits(chg->regmap, chg->addr + SMBB_CHG_CTRL, CTRL_EN, 0);
++		else
++			rc = -EINVAL;
++		break;
+ 	default:
+ 		rc = -EINVAL;
+ 		break;
+@@ -691,6 +710,7 @@
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
++	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+ 		return 1;
+ 	default:
+ 		return 0;
+@@ -712,6 +732,7 @@
+ 	POWER_SUPPLY_PROP_VOLTAGE_MAX,
+ 	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
+ 	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+ };
+ 
+ static const struct reg_off_mask_default {
+@@ -762,6 +783,8 @@
+ 	.properties = smbb_battery_properties,
+ 	.num_properties = ARRAY_SIZE(smbb_battery_properties),
++	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
++			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
+ 	.get_property = smbb_battery_get_property,
+ 	.set_property = smbb_battery_set_property,
+ 	.property_is_writeable = smbb_battery_writable_property,

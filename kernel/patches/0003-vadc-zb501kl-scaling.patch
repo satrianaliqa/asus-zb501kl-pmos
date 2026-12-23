@@ -1,0 +1,28 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] iio: adc: qcom-spmi-vadc: enable scaled voltage/temp for VCHG_SNS, VBAT_SNS, XO_THERM
+
+Expose processed (_input) readings instead of raw-only counts for
+vchg_sns (channel 2), vbat_sns (channel 6), and xo_therm (channel 0xb2).
+
+--- a/drivers/iio/adc/qcom-spmi-vadc.c
++++ b/drivers/iio/adc/qcom-spmi-vadc.c
+@@ -561,11 +561,11 @@
+ 	VADC_CHAN_VOLT(USBIN, 4, SCALE_DEFAULT)
+ 	VADC_CHAN_VOLT(DCIN, 4, SCALE_DEFAULT)
+-	VADC_CHAN_NO_SCALE(VCHG_SNS, 3)
++	VADC_CHAN_VOLT(VCHG_SNS, 3, SCALE_DEFAULT)
+ 	VADC_CHAN_NO_SCALE(SPARE1_03, 1)
+ 	VADC_CHAN_NO_SCALE(USB_ID_MV, 1)
+ 	VADC_CHAN_VOLT(VCOIN, 1, SCALE_DEFAULT)
+-	VADC_CHAN_NO_SCALE(VBAT_SNS, 1)
++	VADC_CHAN_VOLT(VBAT_SNS, 1, SCALE_DEFAULT)
+ 	VADC_CHAN_VOLT(VSYS, 1, SCALE_DEFAULT)
+ 	VADC_CHAN_TEMP(DIE_TEMP, 0, SCALE_PMIC_THERM)
+ 	VADC_CHAN_VOLT(REF_625MV, 0, SCALE_DEFAULT)
+@@ -638,5 +638,5 @@
+ 	VADC_CHAN_NO_SCALE(LR_MUX1_PU2_BAT_THERM, 0)
+ 	VADC_CHAN_NO_SCALE(LR_MUX2_PU2_BAT_ID, 0)
+-	VADC_CHAN_NO_SCALE(LR_MUX3_PU2_XO_THERM, 0)
++	VADC_CHAN_TEMP(LR_MUX3_PU2_XO_THERM, 0, SCALE_XOTHERM)
+ 	VADC_CHAN_NO_SCALE(LR_MUX4_PU2_AMUX_THM1, 0)
+ 	VADC_CHAN_NO_SCALE(LR_MUX5_PU2_AMUX_THM2, 0)
