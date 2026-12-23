@@ -119,7 +119,7 @@
 
 &pm8226_spmi_regulators {
 	pm8226_s2: s2 {
-		/* Stage 1 safe probe: keep >= aboot's 1.15V NOM, max 1.35V stock 8226_s2 */
+		/* Stock MSM8928 8226_s2 (vdd-apc): keep >= aboot 1.15V NOM, max 1.35V */
 		regulator-min-microvolt = <1150000>;
 		regulator-max-microvolt = <1350000>;
 		regulator-always-on;
@@ -128,19 +128,80 @@
 };
 
 &cpu0 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu1 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu2 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
 };
 
 &cpu3 {
+	cpu-supply = <&pm8226_s2>;
 	clock-frequency = <787200000>;
+};
+
+/*
+ * Full MSM8928 CPU OPP table (300 MHz - 1401.6 MHz) using PM8226 S2 RANGE 1
+ * (10 mV exact steps, guaranteed range-locked by 0001-spmi-regulator-s2-range1-fix.patch).
+ * Never drops below aboot's known-good 1.150 V NOM; max matches stock 8226_s2 (1.350 V).
+ */
+&cpu_opp_table {
+	opp-300000000 {
+		opp-hz = /bits/ 64 <300000000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-384000000 {
+		opp-hz = /bits/ 64 <384000000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-600000000 {
+		opp-hz = /bits/ 64 <600000000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-787200000 {
+		opp-hz = /bits/ 64 <787200000>;
+		opp-microvolt = <1150000>;
+	};
+
+	opp-998400000 {
+		opp-hz = /bits/ 64 <998400000>;
+		opp-microvolt = <1250000>;
+	};
+
+	opp-1094400000 {
+		opp-hz = /bits/ 64 <1094400000>;
+		opp-microvolt = <1280000>;
+	};
+
+	opp-1190400000 {
+		opp-hz = /bits/ 64 <1190400000>;
+		opp-microvolt = <1300000>;
+	};
+
+	opp-1305600000 {
+		opp-hz = /bits/ 64 <1305600000>;
+		opp-microvolt = <1320000>;
+	};
+
+	opp-1344000000 {
+		opp-hz = /bits/ 64 <1344000000>;
+		opp-microvolt = <1340000>;
+	};
+
+	opp-1401600000 {
+		opp-hz = /bits/ 64 <1401600000>;
+		opp-microvolt = <1350000>;
+	};
 };
 
 /*
