@@ -78,6 +78,12 @@
 			no-map;
 		};
 
+		/* Reserve Venus hardware video codec firmware region (0x0f500000, 5 MiB) */
+		venus_region: venus@f500000 {
+			reg = <0x0f500000 0x500000>;
+			no-map;
+		};
+
 		/* Exact memblock-remove hole 0x0fa00000 size 0x500000 */
 		smem_region: smem@fa00000 {
 			reg = <0x0fa00000 0x100000>;
@@ -516,6 +522,11 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&sdhc2_default_state &sdhc2_cd_default>;
 
+	status = "okay";
+};
+
+&adsp {
+	firmware-name = "qcom/msm8926/zb501kl/adsp.mdt";
 	status = "okay";
 };
 
