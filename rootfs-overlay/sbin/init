@@ -228,6 +228,15 @@ WEOF
 		fi
 	fi
 	log "BT hci: $(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ')"
+	# Start ADSP remoteproc if signed firmware is present and still offline
+	for r in /sys/class/remoteproc/remoteproc*; do
+		[ -d "$r" ] || continue
+		if [ "$(cat "$r/name" 2>/dev/null)" = "adsp" ] && [ "$(cat "$r/state" 2>/dev/null)" = "offline" ]; then
+			if [ -f /lib/firmware/qcom/msm8926/zb501kl/adsp.mdt ]; then
+				echo start > "$r/state" 2>>"$LOG" && log "ADSP ($(basename "$r")) started" || log "ADSP start WARN"
+			fi
+		fi
+	done
 ) &
 
 # 9. Run optional user startup hooks (/etc/local.d/*.start)
