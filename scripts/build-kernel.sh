@@ -47,6 +47,10 @@ grep -q "POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR" "$KSRC/drivers/power/supply/qcom_sm
 	|| { echo "ERROR: 0002-smbb-charge-behaviour.patch failed!" >&2; exit 1; }
 grep -q "VADC_CHAN_VOLT(VBAT_SNS, 1, SCALE_DEFAULT)" "$KSRC/drivers/iio/adc/qcom-spmi-vadc.c" \
 	|| { echo "ERROR: 0003-vadc-zb501kl-scaling.patch failed!" >&2; exit 1; }
+grep -q "ARCH_QCOM && (ARM || ARM64)" "$KSRC/drivers/media/platform/qcom/venus/Kconfig" \
+	|| { echo "ERROR: 0004-enable-venus-arm32.patch (venus) failed!" >&2; exit 1; }
+grep -q "IOMMU_DMA || IOMMU_API" "$KSRC/drivers/media/platform/qcom/camss/Kconfig" \
+	|| { echo "ERROR: 0004-enable-venus-arm32.patch (camss) failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="

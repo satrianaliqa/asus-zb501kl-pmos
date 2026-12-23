@@ -1,13 +1,15 @@
 From: satrianaliqa <satrianaliqa0805@gmail.com>
-Subject: [PATCH] media: venus: allow building on 32-bit ARM QCOM platforms
+Subject: [PATCH] media: venus & camss: allow building on 32-bit ARM QCOM platforms
 
 Qualcomm MSM8226/MSM8928/MSM8974 are 32-bit ARM SoCs equipped with Venus
-hardware video codecs. Remove the ARM64-only restriction in Kconfig so
-VIDEO_QCOM_VENUS can compile on ARCH_QCOM ARMv7 kernels during bring-up.
+hardware video codecs and CAMSS camera subsystems.
+1. Allow VIDEO_QCOM_VENUS on (ARCH_QCOM && (ARM || ARM64) && IOMMU_API).
+2. Allow VIDEO_QCOM_CAMSS when IOMMU_API is enabled (IOMMU_DMA is
+   promptless and not selected by default on 32-bit ARM).
 
 --- a/drivers/media/platform/qcom/venus/Kconfig
 +++ b/drivers/media/platform/qcom/venus/Kconfig
-@@ -2,6 +2,6 @@
+@@ -1,6 +1,6 @@
  config VIDEO_QCOM_VENUS
  	tristate "Qualcomm Venus V4L2 encoder/decoder driver"
  	depends on V4L_MEM2MEM_DRIVERS
@@ -15,3 +17,13 @@ VIDEO_QCOM_VENUS can compile on ARCH_QCOM ARMv7 kernels during bring-up.
 -	depends on (ARCH_QCOM && ARM64 && IOMMU_API) || COMPILE_TEST
 +	depends on (ARCH_QCOM && (ARM || ARM64) && IOMMU_API) || COMPILE_TEST
  	select OF_DYNAMIC if ARCH_QCOM
+--- a/drivers/media/platform/qcom/camss/Kconfig
++++ b/drivers/media/platform/qcom/camss/Kconfig
+@@ -1,6 +1,6 @@
+ config VIDEO_QCOM_CAMSS
+ 	tristate "Qualcomm V4L2 Camera Subsystem driver"
+ 	depends on V4L_PLATFORM_DRIVERS
+ 	depends on VIDEO_DEV
+-	depends on (ARCH_QCOM && IOMMU_DMA) || COMPILE_TEST
++	depends on (ARCH_QCOM && (IOMMU_DMA || IOMMU_API)) || COMPILE_TEST
+ 	select MEDIA_CONTROLLER
