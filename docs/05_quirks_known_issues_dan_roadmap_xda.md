@@ -37,7 +37,29 @@ Dokumen ini mencatat bug yang **sudah berhasil diperbaiki**, peringatan non-fata
 - **Modem / SIM (`&modem`):** Firmware bertanda tangan `modem.*`/`mba.*` tidak tersedia di `/system/etc/firmware/`.
 - **Bluetooth (`hci0`) & MicroSD (`sdhc_2`):** Interface siap; pairing (`bluez`) dan kartu MicroSD fisik belum diuji.
 
-## 4. Checklist Publikasi GitHub / XDA
+## 4. Roadmap Pengembangan Multimedia & Power (`dev`)
+
+Target lanjutan pada branch `dev` (**rilis stabil `v1.1-prod` di `main` / `latest-prod` tetap dibekukan & tidak disentuh**):
+
+1. **[In Progress] HW Video Encoder/Decoder (`Venus` → `/dev/video*` M2M):**
+   - Tambah `qcom,msm8226-venus` (`msm8226_res`, HFI v1, `max_load = 352800`, `160 MHz` max dari `stock_dtb2.dts`) di `drivers/media/platform/qcom/venus/core.c`.
+   - Aktifkan `CONFIG_QCOM_IOMMU=y` (`qcom,msm-iommu-v1`) menggantikan `CONFIG_MSM_IOMMU=y` (APQ8064).
+   - Wire `venus_iommu@fdc84000` (`venus_ns` `0xfdc8c000`, `qcom,ctx-asid = <0>`) + `venus@fdc00000` (`venus_region@f500000`, `qcom/msm8926/zb501kl/venus.mdt`) di DTS.
+   - Verifikasi `v4l2-ctl --list-devices` & uji encode/decode HW via `ffmpeg` (plus fallback software `ffmpeg`/`x264`).
+2. **[Planned — setelah #1 & #4] Kamera Depan (`OV5695`, 5 MP → `/dev/video*`):**
+   - Cek kompatibilitas `CAMSS_8x16` di `drivers/media/platform/qcom/camss/camss.c` untuk MSM8226 (`VFE40` `0xfda10000`, `ISPIF` `0xfda0a000`, `CSID1` `0xfda08400`, `CSIPHY1` `0xfda0b000`).
+   - Wire `camss` + `cci` + `ov5695@6c` (MCLK GPIO `26`, reset GPIO `37`, `cam_vdig=1.2V`, `cam_vio=1.8V`, `cam_vana=2.85V`, lane mask `0x03`) di DTS.
+   - Driver `drivers/media/i2c/ov5695.c` sudah ada di Linux 6.16; uji capture via `media-ctl` + `v4l2-ctl`.
+3. **[Planned — setelah #1 & #4] Kamera Belakang (`OV13850`, 13 MP) & Audio Internal (`WCD9306` Tapan):**
+   - Port/adaptasi driver `ov13850.c` (slave `0x20`, ID `0xd850`, reset GPIO `28`, CSIPHY0/CSID0, actuator `0x18`, EEPROM `0x13`) dari downstream atau adaptasi `ov13858.c`.
+   - Port driver ASoC `wcd9306` (Tapan) + machine driver `msm8226-tapan` (`slim@fe12f000`, reset GPIO `72`, MCLK `pm8226` GPIO 1, SPKR VDD `pm8226` GPIO 2, `apr_audio_svc` + `q6afe`/`q6asm`/`q6adm`). Fallback langsung: `snd-usb-audio` (USB Audio Class).
+   - Lengkapi skrip ekstraksi firmware signed untuk `adsp.*`, `venus.*`, dan `sns.reg` (jangan commit binary proprietary ke git).
+4. **[In Progress] Idle Power Win — Gate `mdss` & evaluasi `venus0` GenPD:**
+   - Investigasi kenapa 8 clock `mdss_*` (`mdss_mdp_clk=200MHz`, `mdss_mdp_lut_clk=200MHz`, `mdss_axi_clk=100MHz`, `mdss_ahb_clk=80MHz`, `mdss_vsync_clk`, `mdss_esc0_clk`, `mdss_byte0_clk`, `mdss_pclk0_clk`) & `mdss` GenPD tetap `on` (karena `mmcc-msm8974` menunggu `rpmcc` sehingga deferred probe melewati `clk_disable_unused` & `genpd_power_off_unused`).
+   - Matikan 8 clock `mdss_*` & collapse `mdss_gdsc` (`0x2304`) hanya saat `qcom,mdss` disabled (headless) sebelum `qcom_cc_really_probe()`.
+   - Evaluasi `venus0_gdsc` (`.pwrsts = PWRSTS_ON` upstream — tidak mendukung collapse power di driver mainline; tetap dikelola runtime PM reset oleh driver Venus).
+
+## 5. Checklist Publikasi GitHub / XDA
 
 - [ ] **Jangan commit** firmware proprietary (`firmware/signed_wcnss/*`, `WCNSS_*`), maupun kredensial Wi-Fi (`/etc/wifi.conf`).
 - [ ] Sertakan skrip `scripts/extract-wcnss-firmware.sh` untuk mengambil firmware *signed* dari `/system/etc/firmware/` perangkat pengguna.

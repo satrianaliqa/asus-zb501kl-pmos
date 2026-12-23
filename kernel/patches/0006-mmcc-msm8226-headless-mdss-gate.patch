@@ -1,0 +1,90 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] clk: qcom: mmcc-msm8974: gate leftover MDSS clocks/GDSC on headless MSM8226
+
+mmcc-msm8974 defers probing behind rpmcc (SMD), so clk_disable_unused()
+and genpd_power_off_unused() finish before MMCC registers. On headless
+MSM8226/MSM8928 boots where qcom,mdss is disabled in DT, aboot's splash
+MDSS clocks (incl. 200 MHz mdss_mdp_clk) and mdss_gdsc stay enabled.
+Gate the 8 MDSS leaf branch clocks and collapse mdss_gdsc (0x2304)
+before qcom_cc_really_probe() so gdsc_init() registers mdss as off-0.
+
+--- a/drivers/clk/qcom/mmcc-msm8974.c	2026-12-23 17:42:26.012582646 +0700
++++ b/drivers/clk/qcom/mmcc-msm8974.c	2026-12-23 17:42:26.044766516 +0700
+@@ -11,6 +11,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/clk-provider.h>
++#include <linux/delay.h>
+ #include <linux/regmap.h>
+ 
+ #include <dt-bindings/clock/qcom,mmcc-msm8974.h>
+@@ -2748,6 +2749,61 @@
+ 	cpp_clk_src.freq_tbl = ftbl_camss_vfe_cpp_clk_msm8226;
+ }
+ 
++static void msm8226_gate_unused_mdss(struct device *dev, struct regmap *regmap)
++{
++	static const unsigned int mdss_cbcrs[] = {
++		0x233c, /* mdss_byte0_clk */
++		0x2314, /* mdss_pclk0_clk */
++		0x2344, /* mdss_esc0_clk */
++		0x2328, /* mdss_vsync_clk */
++		0x2320, /* mdss_mdp_lut_clk */
++		0x231c, /* mdss_mdp_clk */
++		0x2310, /* mdss_axi_clk */
++		0x2308, /* mdss_ahb_clk */
++	};
++	struct device_node *mdss_np;
++	unsigned int val = 0;
++	int i, gated = 0, ret;
++
++	mdss_np = of_find_compatible_node(NULL, NULL, "qcom,mdss");
++	if (mdss_np) {
++		bool avail = of_device_is_available(mdss_np);
++
++		of_node_put(mdss_np);
++		if (avail)
++			return;
++	}
++
++	/*
++	 * mmcc-msm8974 defers behind rpmcc, missing late_initcall_sync
++	 * clk_disable_unused() / genpd_power_off_unused(). On headless
++	 * MSM8226/MSM8928 boots, gate aboot's leftover MDSS clocks and
++	 * collapse mdss_gdsc before qcom_cc_really_probe() registers them.
++	 */
++	for (i = 0; i < ARRAY_SIZE(mdss_cbcrs); i++) {
++		if (regmap_read(regmap, mdss_cbcrs[i], &val))
++			continue;
++		if (val & BIT(0)) {
++			regmap_update_bits(regmap, mdss_cbcrs[i], BIT(0), 0);
++			gated++;
++		}
++	}
++
++	fsleep(100);
++
++	ret = regmap_read(regmap, 0x2304, &val);
++	if (!ret && (val & BIT(31))) {
++		regmap_update_bits(regmap, 0x2304, BIT(0), BIT(0));
++		ret = regmap_read_poll_timeout(regmap, 0x2304, val,
++					       !(val & BIT(31)), 10, 2000);
++		dev_info(dev, "headless: gated %d mdss clk(s), mdss_gdsc %s (0x%08x)\n",
++			 gated, ret ? "timeout" : "collapsed", val);
++	} else {
++		dev_info(dev, "headless: gated %d mdss clk(s), mdss_gdsc already off (0x%08x)\n",
++			 gated, val);
++	}
++}
++
+ static int mmcc_msm8974_probe(struct platform_device *pdev)
+ {
+ 	struct regmap *regmap;
+@@ -2766,6 +2822,7 @@
+ 		clk_pll_configure_sr_hpm_lp(&mmpll3, regmap, &mmpll3_config, false);
+ 	} else {
+ 		msm8226_clock_override();
++		msm8226_gate_unused_mdss(&pdev->dev, regmap);
+ 	}
+ 
+ 	return qcom_cc_really_probe(&pdev->dev, desc, regmap);

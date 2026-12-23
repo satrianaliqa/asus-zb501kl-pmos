@@ -1,0 +1,60 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] media: venus: add Qualcomm MSM8226/MSM8928 resource table
+
+Add qcom,msm8226-venus support (HFI v1, 160 MHz max vcodec0 clock,
+exact register presets from stock ZB501KL DTB, 352800 MB/s max load).
+
+--- a/drivers/media/platform/qcom/venus/core.c	2026-12-23 17:42:08.678968297 +0700
++++ b/drivers/media/platform/qcom/venus/core.c	2026-12-23 17:42:08.709762207 +0700
+@@ -645,6 +645,43 @@
+ 	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)
+ };
+ 
++static const struct freq_tbl msm8226_freq_table[] = {
++	{ 352800, 160000000 },	/* 1920x1088 @ 30 + 1280x720 @ 30 */
++	{ 244800, 133330000 },	/* 1920x1088 @ 30 */
++	{ 108000,  66700000 },	/* 1280x720 @ 30 */
++};
++
++static const struct reg_val msm8226_reg_preset[] = {
++	{ 0xe0024, 0x00000000 },
++	{ 0x80124, 0x00000003 },
++	{ 0xe0020, 0x05555556 },
++	{ 0x800b0, 0x10101001 },
++	{ 0x800b4, 0x00101010 },
++	{ 0x800c0, 0x1010100f },
++	{ 0x800c4, 0x00101010 },
++	{ 0x800d0, 0x00000010 },
++	{ 0x800d4, 0x00000010 },
++	{ 0x800d8, 0x00000707 },
++};
++
++static const struct venus_resources msm8226_res = {
++	.freq_tbl = msm8226_freq_table,
++	.freq_tbl_size = ARRAY_SIZE(msm8226_freq_table),
++	.reg_tbl = msm8226_reg_preset,
++	.reg_tbl_size = ARRAY_SIZE(msm8226_reg_preset),
++	.clks = { "core", "iface", "bus", },
++	.clks_num = 3,
++	.max_load = 352800, /* 720p@30 + 1080p@30 */
++	.hfi_version = HFI_VERSION_1XX,
++	.vmem_id = VIDC_RESOURCE_NONE,
++	.vmem_size = 0,
++	.vmem_addr = 0,
++	.dma_mask = 0xddc00000 - 1,
++	.fwname = "qcom/msm8926/zb501kl/venus.mdt",
++	.dec_nodename = "video-decoder",
++	.enc_nodename = "video-encoder",
++};
++
+ static const struct freq_tbl msm8916_freq_table[] = {
+ 	{ 352800, 228570000 },	/* 1920x1088 @ 30 + 1280x720 @ 30 */
+ 	{ 244800, 160000000 },	/* 1920x1088 @ 30 */
+@@ -1058,6 +1095,7 @@
+ };
+ 
+ static const struct of_device_id venus_dt_match[] = {
++	{ .compatible = "qcom,msm8226-venus", .data = &msm8226_res, },
+ 	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
+ 	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
+ 	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
