@@ -38,6 +38,29 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+	/* Front camera OV5695 GPIO-gated rails (from stock eeprom@6c) */
+	cam1_1v8_reg: regulator-cam1-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		vin-supply = <&pm8226_l27>;
+	};
+
+	cam1_2v8_reg: regulator-cam1-2v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1_2v8";
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+		gpio = <&tlmm 13 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		vin-supply = <&pm8226_l28>;
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -131,6 +154,39 @@
 
 &blsp1_uart2 {
 	status = "okay";
+};
+
+&cci {
+	status = "okay";
+};
+
+&cci_i2c0 {
+	/* Front camera: OmniVision OV5695 (5 MP, 2-lane CSI2 on CSIPHY1/CSID1) */
+	ov5695: camera@36 {
+		compatible = "ovti,ov5695";
+		reg = <0x36>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		clock-names = "xvclk";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&cam_mclk0_default>;
+
+		reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&cam1_2v8_reg>;
+		dovdd-supply = <&cam1_1v8_reg>;
+		dvdd-supply = <&pm8226_l5>;
+
+		port {
+			ov5695_ep: endpoint {
+				remote-endpoint = <&csiphy1_ep>;
+				clock-lanes = <1>;
+				data-lanes = <0 2>;
+				link-frequencies = /bits/ 64 <420000000>;
+			};
+		};
+	};
 };
 
 &pm8226_spmi_regulators {
@@ -622,6 +678,82 @@
 			};
 		};
 	};
+
+	/*
+	 * Camera Subsystem (2x CSIPHY, 2x CSID, ISPIF, VFE 4.0 + VBIF).
+	 * No iommus property: camss falls back to CMA (vb2_dma_contig) via
+	 * 0008-camss-msm8226-support.patch, avoiding TZ vfe_iommu ownership.
+	 */
+	camss: camss@fda0ac00 {
+		compatible = "qcom,msm8226-camss";
+		reg = <0xfda0ac00 0x200>,	/* csiphy0 */
+		      <0xfda00030 0x4>,		/* csiphy0_clk_mux */
+		      <0xfda0b000 0x200>,	/* csiphy1 */
+		      <0xfda00038 0x4>,		/* csiphy1_clk_mux */
+		      <0xfda08000 0x100>,	/* csid0 */
+		      <0xfda08400 0x100>,	/* csid1 */
+		      <0xfda0a000 0x500>,	/* ispif */
+		      <0xfda00020 0x10>,	/* csi_clk_mux */
+		      <0xfda10000 0x1000>,	/* vfe0 */
+		      <0xfda40000 0x200>;	/* vfe0_vbif */
+		reg-names = "csiphy0", "csiphy0_clk_mux",
+			    "csiphy1", "csiphy1_clk_mux",
+			    "csid0", "csid1",
+			    "ispif", "csi_clk_mux",
+			    "vfe0", "vfe0_vbif";
+		interrupts = <GIC_SPI 78 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 79 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 51 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 52 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 55 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 57 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "csiphy0", "csiphy1",
+				  "csid0", "csid1",
+				  "ispif", "vfe0";
+		clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
+			 <&mmcc CAMSS_ISPIF_AHB_CLK>,
+			 <&mmcc CAMSS_PHY0_CSI0PHYTIMER_CLK>,
+			 <&mmcc CAMSS_PHY1_CSI1PHYTIMER_CLK>,
+			 <&mmcc CAMSS_CSI0_AHB_CLK>,
+			 <&mmcc CAMSS_CSI0_CLK>,
+			 <&mmcc CAMSS_CSI0PHY_CLK>,
+			 <&mmcc CAMSS_CSI0PIX_CLK>,
+			 <&mmcc CAMSS_CSI0RDI_CLK>,
+			 <&mmcc CAMSS_CSI1_AHB_CLK>,
+			 <&mmcc CAMSS_CSI1_CLK>,
+			 <&mmcc CAMSS_CSI1PHY_CLK>,
+			 <&mmcc CAMSS_CSI1PIX_CLK>,
+			 <&mmcc CAMSS_CSI1RDI_CLK>,
+			 <&mmcc CAMSS_MICRO_AHB_CLK>,
+			 <&mmcc CAMSS_VFE_VFE0_CLK>,
+			 <&mmcc CAMSS_CSI_VFE0_CLK>,
+			 <&mmcc CAMSS_VFE_VFE_AHB_CLK>,
+			 <&mmcc CAMSS_VFE_VFE_AXI_CLK>;
+		clock-names = "top_ahb", "ispif_ahb",
+			      "csiphy0_timer", "csiphy1_timer",
+			      "csi0_ahb", "csi0", "csi0_phy", "csi0_pix", "csi0_rdi",
+			      "csi1_ahb", "csi1", "csi1_phy", "csi1_pix", "csi1_rdi",
+			      "ahb",
+			      "vfe0", "csi_vfe0", "vfe_ahb", "vfe_axi";
+		vdda-supply = <&pm8226_l4>;
+		power-domains = <&mmcc CAMSS_VFE_GDSC>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* Front camera OV5695 on CSIPHY1 / CSID1 (2-lane CSI2) */
+			port@1 {
+				reg = <1>;
+				csiphy1_ep: endpoint {
+					clock-lanes = <1>;
+					data-lanes = <0 2>;
+					remote-endpoint = <&ov5695_ep>;
+				};
+			};
+		};
+	};
 };
 
 &smbb {
@@ -651,6 +783,13 @@
 		gpios = <25 GPIO_ACTIVE_HIGH>;
 		output-low;
 		line-name = "lcd-reset-off";
+	};
+
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio26";
+		function = "cam_mclk0";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	sdhc2_cd_default: sdhc2-cd-default-state {
