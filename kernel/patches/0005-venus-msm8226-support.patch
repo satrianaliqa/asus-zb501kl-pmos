@@ -1,13 +1,16 @@
 From: satrianaliqa <satrianaliqa0805@gmail.com>
-Subject: [PATCH] media: venus: add Qualcomm MSM8226/MSM8928 resource table & ioremap fix
+Subject: [PATCH] media: venus: add Qualcomm MSM8226/MSM8928 resource table, ioremap & core clk rate fix
 
 1. Add qcom,msm8226-venus support (HFI v1, 160 MHz max vcodec0 clock,
    exact register presets from stock ZB501KL DTB, 352800 MB/s max load).
 2. Use devm_ioremap() on qcom,msm8226-venus so [mem 0xfdc00000-0xfdcfefff]
    does not fail with -EBUSY against venus_iommu CB0 at 0xfdc8c000.
+3. Set initial core (vcodec0) clock rate to freq_tbl minimum (66.7 MHz)
+   before enabling, matching downstream pil-venus.c (XO 19.2 MHz is not in
+   ftbl_venus0_vcodec0_clk_msm8226).
 
---- a/drivers/media/platform/qcom/venus/core.c	2026-12-23 19:58:27.584599541 +0700
-+++ b/drivers/media/platform/qcom/venus/core.c	2026-12-23 19:58:27.618969111 +0700
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
 @@ -381,9 +381,20 @@
  
  	core->dev = dev;
@@ -84,3 +87,24 @@ Subject: [PATCH] media: venus: add Qualcomm MSM8226/MSM8928 resource table & ior
  	{ .compatible = "qcom,msm8916-venus", .data = &msm8916_res, },
  	{ .compatible = "qcom,msm8996-venus", .data = &msm8996_res, },
  	{ .compatible = "qcom,msm8998-venus", .data = &msm8998_res, },
+--- a/drivers/media/platform/qcom/venus/pm_helpers.c
++++ b/drivers/media/platform/qcom/venus/pm_helpers.c
+@@ -7,6 +7,7 @@
+ #include <linux/clk.h>
+ #include <linux/interconnect.h>
+ #include <linux/iopoll.h>
++#include <linux/of.h>
+ #include <linux/kernel.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_opp.h>
+@@ -53,7 +54,9 @@
+ 	freq = freq_tbl[freq_tbl_size - 1].freq;
+ 
+ 	for (i = 0; i < res->clks_num; i++) {
+-		if (IS_V6(core)) {
++		if (IS_V6(core) ||
++		    (i == 0 && of_device_is_compatible(core->dev->of_node,
++						       "qcom,msm8226-venus"))) {
+ 			ret = clk_set_rate(core->clks[i], freq);
+ 			if (ret)
+ 				goto err;

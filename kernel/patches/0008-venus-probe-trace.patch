@@ -1,10 +1,11 @@
 From: satrianaliqa <satrianaliqa0805@gmail.com>
-Subject: [PATCH] media: venus: temporary probe trace for MSM8928 -EINVAL diagnosis
+Subject: [PATCH] media: venus: temporary probe, MMCC, wrapper & SCM PAS trace
 
-Logs the exact return value of each step in venus_probe() and venus_boot().
+Logs return codes of each step in venus_probe()/venus_boot(), MMCC/wrapper
+state at boot time, and raw SCM legacy SMC return codes for PAS/SMMU calls.
 
---- a/drivers/media/platform/qcom/venus/core.c	2026-12-23 20:22:49.225706134 +0700
-+++ b/drivers/media/platform/qcom/venus/core.c	2026-12-23 20:22:49.247106664 +0700
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
 @@ -420,11 +420,13 @@
  
  	if (core->pm_ops->core_get) {
@@ -68,9 +69,17 @@ Logs the exact return value of each step in venus_probe() and venus_boot().
  	if (ret)
  		goto err_core_deinit;
  
---- a/drivers/media/platform/qcom/venus/firmware.c	2026-12-23 20:22:49.209039167 +0700
-+++ b/drivers/media/platform/qcom/venus/firmware.c	2026-12-23 20:22:49.269641836 +0700
-@@ -227,15 +227,18 @@
+--- a/drivers/media/platform/qcom/venus/firmware.c
++++ b/drivers/media/platform/qcom/venus/firmware.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2017 Linaro Ltd.
+  */
+ 
++#include <linux/clk.h>
+ #include <linux/device.h>
+ #include <linux/firmware.h>
+ #include <linux/kernel.h>
+@@ -227,15 +228,39 @@
  
  	ret = venus_load_fw(core, fwpath, &mem_phys, &mem_size);
  	if (ret) {
@@ -84,6 +93,27 @@ Logs the exact return value of each step in venus_probe() and venus_boot().
  
 -	if (core->use_tz)
 +	dev_info(dev, "venus-trace: load_fw ok phys=%pa size=%#zx fw=%s\n", &mem_phys, mem_size, fwpath);
++	{
++		void __iomem *mm = ioremap(0xfd8c1000, 0x100);
++		u32 bcr = 1;
++
++		dev_info(dev, "venus-trace: clks core=%lu iface=%lu bus=%lu\n",
++			 clk_get_rate(core->clks[0]),
++			 clk_get_rate(core->clks[1]),
++			 clk_get_rate(core->clks[2]));
++		if (mm) {
++			bcr = readl(mm + 0x20);
++			dev_info(dev, "venus-trace: mmcc cmd=%#x cfg=%#x bcr=%#x gdsc=%#x vcodec=%#x ahb=%#x axi=%#x\n",
++				 readl(mm + 0x00), readl(mm + 0x04), bcr,
++				 readl(mm + 0x24), readl(mm + 0x28),
++				 readl(mm + 0x30), readl(mm + 0x34));
++			iounmap(mm);
++		}
++		if (!bcr && core->wrapper_base)
++			dev_info(dev, "venus-trace: wrapper hw_ver=%#x clk_cfg=%#x\n",
++				 readl(core->wrapper_base + 0x0),
++				 readl(core->wrapper_base + 0x4));
++	}
 +	if (core->use_tz) {
  		ret = qcom_scm_pas_auth_and_reset(VENUS_PAS_ID);
 +		dev_info(dev, "venus-trace: pas_auth_and_reset(9)=%d\n", ret);
@@ -91,3 +121,30 @@ Logs the exact return value of each step in venus_probe() and venus_boot().
  	else
  		ret = venus_boot_no_tz(core, mem_phys, mem_size);
  
+--- a/drivers/firmware/qcom/qcom_scm-legacy.c
++++ b/drivers/firmware/qcom/qcom_scm-legacy.c
+@@ -175,8 +175,12 @@
+ 
+ 	mutex_lock(&qcom_scm_lock);
+ 	__scm_legacy_do(&smc, &smc_res);
+-	if (smc_res.a0)
++	if (smc_res.a0) {
+ 		ret = qcom_scm_remap_error(smc_res.a0);
++		dev_info(dev, "scm-trace: fn=%#x arg0=%#x a0=%ld -> %d\n",
++			 le32_to_cpu(cmd->id), (unsigned int)desc->args[0],
++			 (long)smc_res.a0, ret);
++	}
+ 	mutex_unlock(&qcom_scm_lock);
+ 	if (ret)
+ 		goto out;
+@@ -194,6 +198,10 @@
+ 		res_buf = scm_legacy_get_response_buffer(rsp);
+ 		for (i = 0; i < MAX_QCOM_SCM_RETS; i++)
+ 			res->result[i] = le32_to_cpu(res_buf[i]);
++		if (desc->svc == 0x02 || (desc->svc == 0x0c && desc->cmd == 0x02))
++			dev_info(dev, "scm-trace: ok fn=%#x arg0=%#x res0=%#llx\n",
++				 le32_to_cpu(cmd->id), (unsigned int)desc->args[0],
++				 (unsigned long long)res->result[0]);
+ 	}
+ out:
+ 	dma_unmap_single(dev, cmd_phys, alloc_len, DMA_TO_DEVICE);
