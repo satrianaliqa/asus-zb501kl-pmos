@@ -74,6 +74,8 @@ grep -q "qcom,msm8226-sndcard" "$KSRC/sound/soc/qcom/msm8226.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (msm8226 sndcard) failed!" >&2; exit 1; }
 grep -q "&slimbus->dev" "$KSRC/drivers/base/regmap/regmap-slimbus.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (regmap-slimbus fix) failed!" >&2; exit 1; }
+grep -q "OV13850_REG_CHIP_ID" "$KSRC/drivers/media/i2c/ov13850.c" \
+	|| { echo "ERROR: 0011-ov13850-camera-driver.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
@@ -84,7 +86,7 @@ if [ -f "$REPO_ROOT/kernel/configs/zb501kl.fragment" ]; then
 		"$KBUILD/.config" "$REPO_ROOT/kernel/configs/zb501kl.fragment"
 	make -C "$KSRC" O="$KBUILD" ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
 	# Guard against silent Kconfig dependency drops for critical headless & multimedia features
-	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_NFT_REJECT_IPV6 CONFIG_NFT_FIB_IPV6 CONFIG_TUN CONFIG_VLAN_8021Q CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE CONFIG_SND_USB_AUDIO CONFIG_VIDEO_QCOM_VENUS CONFIG_I2C_QCOM_CCI CONFIG_VIDEO_QCOM_CAMSS CONFIG_VIDEO_OV5695 CONFIG_SLIM_QCOM_NGD_CTRL CONFIG_QCOM_IOMMU CONFIG_SND_SOC_WCD9306 CONFIG_SND_SOC_MSM8226; do
+	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_NFT_REJECT_IPV6 CONFIG_NFT_FIB_IPV6 CONFIG_TUN CONFIG_VLAN_8021Q CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE CONFIG_SND_USB_AUDIO CONFIG_VIDEO_QCOM_VENUS CONFIG_I2C_QCOM_CCI CONFIG_VIDEO_QCOM_CAMSS CONFIG_VIDEO_OV5695 CONFIG_VIDEO_OV13850 CONFIG_SLIM_QCOM_NGD_CTRL CONFIG_QCOM_IOMMU CONFIG_SND_SOC_WCD9306 CONFIG_SND_SOC_MSM8226; do
 		if ! grep -qE "^${sym}=[ym]$" "$KBUILD/.config"; then
 			echo "WARN: Requested kernel symbol ${sym} not enabled after olddefconfig:" >&2
 			grep "^# ${sym} is not set" "$KBUILD/.config" >&2 || true

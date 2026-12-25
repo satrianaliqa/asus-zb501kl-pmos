@@ -206,10 +206,36 @@
 };
 
 &cci {
+	/* Share gpio26 cam_mclk0 mux here so both ov5695 and ov13850 avoid -EBUSY */
+	pinctrl-0 = <&cci_default &cam_mclk0_default>;
 	status = "okay";
 };
 
 &cci_i2c0 {
+	/* Rear camera: OmniVision OV13850 (13 MP, 2-lane CSI2 on CSIPHY0/CSID0; LN0+LN2 data, LN1 clk) */
+	ov13850: camera@10 {
+		compatible = "ovti,ov13850";
+		reg = <0x10>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		clock-names = "xvclk";
+
+		reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&pm8226_l28>;
+		dovdd-supply = <&pm8226_l27>;
+		dvdd-supply = <&pm8226_l5>;
+
+		port {
+			ov13850_ep: endpoint {
+				remote-endpoint = <&csiphy0_ep>;
+				clock-lanes = <1>;
+				data-lanes = <0 2>;
+				link-frequencies = /bits/ 64 <300000000>;
+			};
+		};
+	};
+
 	/* Front camera: OmniVision OV5695 (5 MP, 1-lane CSI2 on CSIPHY1/CSID1; stock mask=0x03) */
 	ov5695: camera@36 {
 		compatible = "ovti,ov5695";
@@ -217,9 +243,6 @@
 
 		clocks = <&mmcc CAMSS_MCLK0_CLK>;
 		clock-names = "xvclk";
-
-		pinctrl-names = "default";
-		pinctrl-0 = <&cam_mclk0_default>;
 
 		reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
 
@@ -872,6 +895,17 @@
 		ports {
 			#address-cells = <1>;
 			#size-cells = <0>;
+
+			/* Rear camera OV13850 on CSIPHY0 / CSID0 (2-lane CSI2: LN0+LN2 data, LN1 clk) */
+			port@0 {
+				reg = <0>;
+				csiphy0_ep: endpoint {
+					bus-type = <4>;
+					clock-lanes = <1>;
+					data-lanes = <0 2>;
+					remote-endpoint = <&ov13850_ep>;
+				};
+			};
 
 			/* Front camera OV5695 on CSIPHY1 / CSID1 (1-lane CSI2: LN0 data, LN1 clk) */
 			port@1 {
