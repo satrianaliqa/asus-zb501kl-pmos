@@ -7,8 +7,9 @@ re-online (CPUx: failed to come online) because TZ has no warm-boot entry
 registered for secondary cores.
 
 Wait on a per-CPU qcom_cpu_wake flag in wfi() inside qcom_cpu_die(), set
-it with smp_wmb() + dsb_sev() + wakeup IPI in qcom_boot_secondary(), and
-return cleanly into arch_cpu_idle_dead()'s built-in secondary_start_kernel()
+it (only on warm re-online when cold_boot_done is already true) with
+smp_wmb() + dsb_sev() + wakeup IPI in qcom_boot_secondary(), and return
+cleanly into arch_cpu_idle_dead()'s built-in secondary_start_kernel()
 resuscitation path.
 
 --- a/arch/arm/mach-qcom/platsmp.c
@@ -36,16 +37,17 @@ resuscitation path.
  }
  #endif
  
-@@ -323,6 +335,12 @@
+@@ -322,6 +334,13 @@
+ 		if (!ret)
  			per_cpu(cold_boot_done, cpu) = true;
  	}
- 
 +#ifdef CONFIG_HOTPLUG_CPU
-+	WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 1);
-+	smp_wmb();
-+	dsb_sev();
++	else {
++		WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 1);
++		smp_wmb();
++		dsb_sev();
++	}
 +#endif
-+
+ 
  	/*
  	 * Send the secondary CPU a soft interrupt, thereby causing
- 	 * the boot monitor to read the system wide flags register,
