@@ -30,7 +30,7 @@ resuscitation path.
 +	 * then return to arch_cpu_idle_dead()'s secondary_start_kernel() path.
 +	 */
 +	while (!READ_ONCE(per_cpu(qcom_cpu_wake, cpu)))
-+		wfi();
++		wfe();
 +
 +	WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 0);
 +	smp_wmb();
