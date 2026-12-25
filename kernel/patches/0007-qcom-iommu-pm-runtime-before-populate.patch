@@ -4,9 +4,9 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
 1. Hold pm_runtime_get_sync() across devm_of_platform_populate() and skip
    CB_FSR at probe on cfg-driven instances; guard qcom_iommu_fault() while
    runtime suspended.
-2. Add qcom,msm8226-venus-iommu using ARM_V7S page tables (no AFE, no stall,
-   TLBIVA invalidation), optional VENUS0_RESET deassert/assert across runtime
-   resume/suspend, TZ restore_sec_cfg, and saved CB0 register restore.
+2. Add qcom,msm8226-venus-iommu using ARM_V7S page tables (oas=32, no AFE,
+   no stall, TLBIVA invalidation), optional VENUS0_RESET deassert/assert
+   across runtime resume/suspend, TZ restore_sec_cfg, and saved CB0 restore.
 3. Treat qcom,msm-iommu-v1-sec child contexts as secured_ctx so TZ owns them.
 
 --- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c
@@ -83,6 +83,15 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  	fsr = iommu_readl(ctx, ARM_SMMU_CB_FSR);
  
  	if (!(fsr & ARM_SMMU_CB_FSR_FAULT))
+@@ -231,7 +258,7 @@
+ 	pgtbl_cfg = (struct io_pgtable_cfg) {
+ 		.pgsize_bitmap	= qcom_iommu_ops.pgsize_bitmap,
+ 		.ias		= 32,
+-		.oas		= 40,
++		.oas		= (qcom_iommu->cfg && qcom_iommu->cfg->fmt == ARM_V7S) ? 32 : 40,
+ 		.tlb		= &qcom_flush_ops,
+ 		.iommu_dev	= qcom_iommu->dev,
+ 	};
 @@ -239,7 +266,8 @@
  	qcom_domain->iommu = qcom_iommu;
  	qcom_domain->fwspec = fwspec;
