@@ -1,0 +1,53 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] ARM: qcom: platsmp: fix secondary CPU hotplug re-online via WFI wakeup
+
+On MSM8226/MSM8928, qcom_cpu_die() executed a single wfi() without a
+wakeup handshake, and resetting BHS/CORE_RST in cpu_kill() still hung on
+re-online (CPUx: failed to come online) because TZ has no warm-boot entry
+registered for secondary cores.
+
+Wait on a per-CPU qcom_cpu_wake flag in wfi() inside qcom_cpu_die(), set
+it (only on warm re-online when cold_boot_done is already true) with
+smp_wmb() + dsb_sev() + wakeup IPI in qcom_boot_secondary(), and return
+cleanly into arch_cpu_idle_dead()'s built-in secondary_start_kernel()
+resuscitation path.
+
+--- a/arch/arm/mach-qcom/platsmp.c
++++ b/arch/arm/mach-qcom/platsmp.c
+@@ -45,9 +45,21 @@
+ extern void secondary_startup_arm(void);
+ 
+ #ifdef CONFIG_HOTPLUG_CPU
++static DEFINE_PER_CPU(int, qcom_cpu_wake);
++
+ static void qcom_cpu_die(unsigned int cpu)
+ {
+-	wfi();
++	/*
++	 * MSM8226/MSM8928 TZ only guarantees cold-boot entry once per boot
++	 * (resetting BHS/CORE_RST in cpu_kill() hangs on re-online). Park in
++	 * WFI until qcom_boot_secondary() signals qcom_cpu_wake + SEV/IPI,
++	 * then return to arch_cpu_idle_dead()'s secondary_start_kernel() path.
++	 */
++	while (!READ_ONCE(per_cpu(qcom_cpu_wake, cpu)))
++		wfe();
++
++	WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 0);
++	smp_wmb();
+ }
+ #endif
+ 
+@@ -322,6 +334,13 @@
+ 		if (!ret)
+ 			per_cpu(cold_boot_done, cpu) = true;
+ 	}
++#ifdef CONFIG_HOTPLUG_CPU
++	else {
++		WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 1);
++		smp_wmb();
++		dsb_sev();
++	}
++#endif
+ 
+ 	/*
+ 	 * Send the secondary CPU a soft interrupt, thereby causing

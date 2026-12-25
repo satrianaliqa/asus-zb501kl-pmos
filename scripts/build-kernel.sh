@@ -65,6 +65,7 @@ grep -q "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
 	&& grep -A2 "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" | grep -q "\.mnd_width = 8," \
 	|| { echo "ERROR: 0009-mmcc-msm8974-mclk-mnd-width.patch failed!" >&2; exit 1; }
 grep -q "OV5695_MIPI_1_LANE_VAL" "$KSRC/drivers/media/i2c/ov5695.c" \
+	&& grep -q "OV5695_SRB_1_LANE_VAL" "$KSRC/drivers/media/i2c/ov5695.c" \
 	|| { echo "ERROR: 0009-mmcc-msm8974-mclk-mnd-width.patch (ov5695 1-lane) failed!" >&2; exit 1; }
 grep -q "qcom,slim-ngd-v1.3.0" "$KSRC/drivers/slimbus/qcom-ngd-ctrl.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (slim-ngd PIO) failed!" >&2; exit 1; }
@@ -81,6 +82,8 @@ grep -q "OV13850_MIPI_4_LANE_VAL" "$KSRC/drivers/media/i2c/ov13850.c" \
 	|| { echo "ERROR: 0011-ov13850-camera-driver.patch failed!" >&2; exit 1; }
 grep -q "adreno_mdss_available" "$KSRC/drivers/gpu/drm/msm/adreno/adreno_device.c" \
 	|| { echo "ERROR: 0012-drm-msm-headless-adreno.patch failed!" >&2; exit 1; }
+grep -q "qcom_cpu_wake" "$KSRC/arch/arm/mach-qcom/platsmp.c" \
+	|| { echo "ERROR: 0013-arm-qcom-platsmp-cortex-a7-hotplug.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="

@@ -1,19 +1,101 @@
 From: satrianaliqa <satrianaliqa0805@gmail.com>
-Subject: [PATCH] power: supply: qcom_smbb: expose charge_behaviour for hardware bypass charging
+Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag clear, and bypass charging
 
-Expose POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR (auto / inhibit-charge) on
-smbb-bif wired directly to SMBB_CHG_CTRL CTRL_EN (BIT(7)). Setting
-inhibit-charge disables the battery charging FET so USB powers vph_pwr
-directly with zero trickle wear for 24/7 headless server deployments.
+1. Expose POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR (auto / inhibit-charge) on
+   smbb-bif wired directly to SMBB_CHG_CTRL CTRL_EN (BIT(7)). Setting
+   inhibit-charge disables battery charging while USB powers vph_pwr
+   directly for 24/7 headless server deployments.
+2. Report POWER_SUPPLY_STATUS_NOT_CHARGING instead of the misleading
+   POWER_SUPPLY_STATUS_DISCHARGING when external power is connected and
+   valid but the battery is idle (float-capped between VBAT_DET and VMAX),
+   charge-inhibited, or held by battery temperature protection.
+3. Clear stale STATUS_BAT_HOT in smbb_bat_temp_handler() when temperature
+   returns to OK or transitions to cold.
+4. Notify bat_psy via power_supply_changed() on usb-valid/dc-valid IRQ
+   transitions and charge_behaviour writes so userspace stays in sync.
+5. Expose read-only POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN from ATTR_BAT_VSAFE.
 
 --- a/drivers/power/supply/qcom_smbb.c
 +++ b/drivers/power/supply/qcom_smbb.c
-@@ -653,6 +653,15 @@
+@@ -379,6 +379,7 @@
+ 	extcon_set_state_sync(chg->edev, EXTCON_USB,
+ 				chg->status & STATUS_USBIN_VALID);
+ 	power_supply_changed(chg->usb_psy);
++	power_supply_changed(chg->bat_psy);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -390,6 +391,7 @@
+ 	smbb_set_line_flag(chg, irq, STATUS_DCIN_VALID);
+ 	if (!chg->dc_disabled)
+ 		power_supply_changed(chg->dc_psy);
++	power_supply_changed(chg->bat_psy);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -406,11 +408,13 @@
+ 
+ 	mutex_lock(&chg->statlock);
+ 	if (val & TEMP_STATUS_OK) {
+-		chg->status |= STATUS_BAT_OK;
++		chg->status = (chg->status & ~STATUS_BAT_HOT) | STATUS_BAT_OK;
+ 	} else {
+ 		chg->status &= ~STATUS_BAT_OK;
+ 		if (val & TEMP_STATUS_HOT)
+ 			chg->status |= STATUS_BAT_HOT;
++		else
++			chg->status &= ~STATUS_BAT_HOT;
+ 	}
+ 	mutex_unlock(&chg->statlock);
+ 
+@@ -600,20 +604,26 @@
+ 	mutex_unlock(&chg->statlock);
+ 
+ 	switch (psp) {
+-	case POWER_SUPPLY_PROP_STATUS:
++	case POWER_SUPPLY_PROP_STATUS: {
++		unsigned int ctrl = CTRL_EN;
++
+ 		if (status & STATUS_CHG_GONE)
+ 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+ 		else if (!(status & (STATUS_DCIN_VALID | STATUS_USBIN_VALID)))
+ 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		else if (!regmap_read(chg->regmap, chg->addr + SMBB_CHG_CTRL, &ctrl) &&
++			 !(ctrl & CTRL_EN))
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+ 		else if (status & STATUS_CHG_DONE)
+ 			val->intval = POWER_SUPPLY_STATUS_FULL;
+ 		else if (!(status & STATUS_BAT_OK))
+-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+ 		else if (status & (STATUS_CHG_FAST | STATUS_CHG_TRKL))
+ 			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+-		else /* everything is ok for charging, but we are not... */
+-			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++		else /* external power valid & OK, battery idle / float-capped */
++			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+ 		break;
++	}
+ 	case POWER_SUPPLY_PROP_HEALTH:
+ 		if (status & STATUS_BAT_OK)
+ 			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+@@ -639,6 +649,9 @@
+ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+ 		val->intval = chg->attr[ATTR_BAT_VMAX];
+ 		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++		val->intval = chg->attr[ATTR_BAT_VSAFE];
++		break;
+ 	case POWER_SUPPLY_PROP_TECHNOLOGY:
+ 		/* this charger is a single-cell lithium-ion battery charger
+ 		* only.  If you hook up some other technology, there will be
+@@ -649,6 +662,16 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
  		val->intval = 3000000; /* single-cell li-ion low end */
  		break;
 +	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR: {
 +		unsigned int ctrl = 0;
++
 +		rc = regmap_read(chg->regmap, chg->addr + SMBB_CHG_CTRL, &ctrl);
 +		if (!rc)
 +			val->intval = (ctrl & CTRL_EN) ?
@@ -24,7 +106,7 @@ directly with zero trickle wear for 24/7 headless server deployments.
  	default:
  		rc = -EINVAL;
  		break;
-@@ -676,6 +685,14 @@
+@@ -671,6 +694,16 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		rc = smbb_charger_attr_write(chg, ATTR_BAT_VMAX, val->intval);
  		break;
@@ -35,11 +117,13 @@ directly with zero trickle wear for 24/7 headless server deployments.
 +			rc = regmap_update_bits(chg->regmap, chg->addr + SMBB_CHG_CTRL, CTRL_EN, 0);
 +		else
 +			rc = -EINVAL;
++		if (!rc)
++			power_supply_changed(chg->bat_psy);
 +		break;
  	default:
  		rc = -EINVAL;
  		break;
-@@ -691,6 +708,7 @@
+@@ -685,6 +718,7 @@
  	switch (psp) {
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
@@ -47,15 +131,19 @@ directly with zero trickle wear for 24/7 headless server deployments.
  		return 1;
  	default:
  		return 0;
-@@ -712,6 +730,7 @@
+@@ -704,8 +738,10 @@
+ 	POWER_SUPPLY_PROP_CHARGE_TYPE,
+ 	POWER_SUPPLY_PROP_CURRENT_MAX,
  	POWER_SUPPLY_PROP_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
  	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
  	POWER_SUPPLY_PROP_TECHNOLOGY,
 +	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
  };
  
  static const struct reg_off_mask_default {
-@@ -762,5 +781,7 @@
+@@ -760,6 +796,8 @@
+ 	.type = POWER_SUPPLY_TYPE_BATTERY,
  	.properties = smbb_battery_properties,
  	.num_properties = ARRAY_SIZE(smbb_battery_properties),
 +	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |

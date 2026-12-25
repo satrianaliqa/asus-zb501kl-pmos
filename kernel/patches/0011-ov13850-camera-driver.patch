@@ -632,7 +632,7 @@ new file mode 100644
 + * mipi_datarate per lane 600Mbps
 + */
 +static const struct regval ov13850_4224x3136_regs[] = {
-+	{0x3612, 0x2f},
++	{0x3612, 0x27},
 +	{0x370a, 0x24},
 +	{0x372a, 0x04},
 +	{0x372f, 0xa0},
