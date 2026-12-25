@@ -74,12 +74,22 @@
 		};
 
 		adsp_region: adsp@dc00000 {
-			reg = <0x0dc00000 0x1900000>;
+			/* Exact end of adsp.mdt (0x0ed88000 + 0x278000 = 0x0f000000) */
+			reg = <0x0dc00000 0x1400000>;
 			no-map;
 		};
 
-		/* Reserve Venus hardware video codec firmware region (0x0f500000, 5 MiB) */
-		venus_region: venus@f500000 {
+		/*
+		 * MSM8226/MSM8928 TZ PIL carveout ends at 0x0f500000: place Venus
+		 * firmware in the 5 MiB tail after ADSP (0x0f000000..0x0f500000).
+		 */
+		venus_region: venus@f000000 {
+			reg = <0x0f000000 0x500000>;
+			no-map;
+		};
+
+		/* Keep stock 0x0f500000..0x0f9fffff reserved so Linux never allocates over it */
+		reserved_venus_old@f500000 {
 			reg = <0x0f500000 0x500000>;
 			no-map;
 		};
@@ -532,12 +542,13 @@
 
 &soc {
 	/*
-	 * Venus non-secure IOMMU context bank (qcom,msm-iommu-v1).
-	 * Parent reg omitted intentionally so qcom_iommu does not write
-	 * SMMU_INTR_SEL_NS (0x2000) into MSM8226 global0/BFB space.
+	 * MSM8226/MSM8928 Venus SMMU (qcom,msm8226-venus-iommu).
+	 * Parent reg omitted so TrustZone keeps global/SMR/BFB ownership.
+	 * No power-domains: mmcc's PWRSTS_ON venus0_gdsc turns "off" into
+	 * VENUS0_RESET with the bus live; qcom_iommu manages resets instead.
 	 */
 	venus_iommu: iommu@fdc84000 {
-		compatible = "qcom,msm-iommu-v1";
+		compatible = "qcom,msm8226-venus-iommu";
 		#address-cells = <1>;
 		#size-cells = <1>;
 		#iommu-cells = <1>;
@@ -546,7 +557,7 @@
 			 <&mmcc VENUS0_AXI_CLK>,
 			 <&mmcc VENUS0_VCODEC0_CLK>;
 		clock-names = "iface", "bus", "tbu";
-		power-domains = <&mmcc VENUS0_GDSC>;
+		resets = <&mmcc 2>; /* VENUS0_RESET */
 		qcom,iommu-secure-id = <0>;
 
 		/* venus_ns (CB0 at 0xfdc8c000) */
@@ -556,13 +567,28 @@
 			qcom,ctx-asid = <0>;
 			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
 		};
+
+		/* venus_cp (CB1 at 0xfdc8d000, TZ-owned secure context) */
+		iommu-ctx@9000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0x9000 0x1000>;
+			qcom,ctx-asid = <1>;
+			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		/* venus_fw (CB2 at 0xfdc8e000, TZ-owned secure context) */
+		iommu-ctx@a000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0xa000 0x1000>;
+			qcom,ctx-asid = <2>;
+			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+		};
 	};
 
 	venus: video-codec@fdc00000 {
 		compatible = "qcom,msm8226-venus";
 		reg = <0xfdc00000 0xff000>;
 		interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
-		power-domains = <&mmcc VENUS0_GDSC>;
 		clocks = <&mmcc VENUS0_VCODEC0_CLK>,
 			 <&mmcc VENUS0_AHB_CLK>,
 			 <&mmcc VENUS0_AXI_CLK>;
