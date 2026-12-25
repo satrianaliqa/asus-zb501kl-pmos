@@ -1,3 +1,11 @@
+## Status Verifikasi Terbaru (2026-12-25, `dev` `86f95d6`)
+
+- **Kontrol bypass charging:** **FIXED & VERIFIED** via `0002-smbb-charge-behaviour.patch` (`smbb-bif/charge_behaviour = [auto] inhibit-charge`).
+- **Telemetri tegangan & suhu baterai:** **TERSEDIA VIA IIO VADC** (`0003-vadc-zb501kl-scaling.patch`): `iio:device0` mengekspos `vbat_sns` (`~3.69 V`), `vph_pwr` (`~3.85 V`), `xo_therm` (`~43.7°C`), dan `die` (`~48.1°C`).
+- **Open (opsional / minor):** Node BMS/fuel-gauge terpadu (`capacity`, `voltage_now`, `current_now`, `temp`) di dalam `/sys/class/power_supply/smbb-bif` belum ditambahkan karena data fisik sudah bisa dibaca lewat IIO VADC.
+
+---
+
 # Bug Report / Feature Request: ASUS A007 (`zb501kl`) — PM8226 SMBB Tidak Mengekspos BMS/Fuel Gauge & Kontrol Bypass Charging
 
 **Tanggal:** 2026-12-23  

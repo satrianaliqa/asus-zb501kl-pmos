@@ -1,3 +1,13 @@
+## Status Verifikasi Terbaru (2026-12-25, `dev` `86f95d6`)
+
+- **§1 GPU Adreno A305B (`/dev/dri`):** **FIXED & VERIFIED (`86f95d6`)** — `0012-drm-msm-headless-adreno.patch` mendaftarkan dummy headless DRM master `"msm"` saat `&mdss` nonaktif. `/dev/dri/card0` & `/dev/dri/renderD128` aktif (`DRM 1.12.0`, `qcom/a330_pm4.fw` + `qcom/a330_pfp.fw`, `24m VRAM` dari pool CMA 96 MiB, `rptr: 18 == wptr: 18`). Setelah close, `fdb00000.gpu` masuk `suspended` dan `oxili_cx` kembali **`off-0`** (bersama `mdss` dan `venus0`). *(Panel/framebuffer `/dev/fb*` sengaja tetap nonaktif karena LCD fisik rusak.)*
+- **§2 Audio (`/dev/snd`):** **FIXED & VERIFIED (`672b0c8`)** — `pcmC0D0p` (playback speaker & headphone `HPHL`/`HPHR` dengan `BUCK`+`NCP`+`RX_BIAS`) dan `pcmC0D1c` (capture mic `ADC1/2/3 -> DEC1 -> SLIM TX1`, RMS `ADC1=32.47`, `ADC3=78.06`). *(Speaker fisik dihentikan karena diduga rusak; integrasi PipeWire/WirePlumber userspace ditahan atas permintaan user.)*
+- **§3 Kamera & Venus (`/dev/video*`):** **FIXED & VERIFIED (`58a1011`, `fc596ff`, `150b3d0`)** — `OV5695` 5 MP, `OV13850` 13 MP 4-lane CSI-2 (`4224x3136`, juga lolos 4/4 buffer `<<<<` bersamaan dengan VRAM GPU 24 MiB di `86f95d6`), dan `Venus` HW codec (`/dev/video3..4`, VP8/H.264 HW encode).
+- **§4 Wi-Fi `wcn36xx` BMPS:** **FIXED & VERIFIED** — `Power save: off` aktif sejak boot; **0 error BMPS** di `dmesg`.
+- **§5 Warning boot minor:** Non-blocking (`hw-breakpoint`, `msm_hsusb` device-link, `adsp.mdt` `-2` saat `t=2.1s` sebelum rootfs di-mount lalu sukses `Booting` di `t=27.6s`).
+
+---
+
 # Bug Report: ASUS A007 (`zb501kl`) — `/dev/dri`, Audio (`/dev/snd`), Video (`/dev/video*`), Wi-Fi `wcn36xx` BMPS & Warning Kernel
 
 **Tanggal:** 2026-12-23  

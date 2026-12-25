@@ -122,16 +122,21 @@ Secara umum sistem sangat stabil selama uptime >36 jam:
 | 3 | `fc4a9000.thermal-sensor` (IRQ 55) | Pada boot segar (`be4a26e`), IRQ 55 = `0`. Hanya naik saat suhu tinggi/threshold transition. | **No action needed**. |
 | 4 | Suhu idle `58–60°C` | Governor `performance` (`1.40 GHz`) sesuai preferensi user saat on AC/USB; default kernel tetap `powersave`. | **By design**. |
 | 5 | Blip jaringan `tailscaled.log` IPv6 | Gangguan ISP/router sesaat; pulih otomatis dalam 11 detik. | **No action needed**. |
-| 6 | Race 1x Venus `failed to reset venus core` (`58a1011`, `t=22.5s`) | Muncul sekali tepat setelah flash TWRP pertama pada `58a1011`; tidak berulang pada reboot bersih maupun pada `fc596ff`/`be4a26e`. | **Noted (watch item)**. |
-| 7 | `OV13850` 13 MP CMA `alloc failed` | `v4l2-ctl --stream-mmap` default meminta 4 buffer × `16.56 MB` (`66 MB`), 3 buffer berhasil dialokasikan & capture 3/3 frame (`47.4M`) sukses bersih. | **Optional** — perbesar CMA hanya jika butuh ≥4 buffer 13 MP sekaligus. |
+| 6 | Race 1x Venus `failed to reset venus core` (`58a1011`, `t=22.5s`) | Muncul sekali tepat setelah flash TWRP pertama pada `58a1011`; tidak berulang pada reboot bersih maupun pada `fc596ff`/`be4a26e`/`86f95d6`. | **Noted (watch item)**. |
+| 7 | `OV13850` 13 MP CMA `alloc failed` | Diatasi permanen dengan `linux,cma` `96 MiB` (`150b3d0`). Pada `86f95d6`, capture 4/4 buffer `4224x3136` (`pBAA`) sukses penuh meski VRAM GPU 24 MiB aktif. | **FIXED & VERIFIED**. |
+| 8 | `l16: voltage operation not allowed` (`t=13.7s` pada `672b0c8`) | `pm8226_l16` (`vddpa-supply` WCN3620) sengaja dikunci `3.0 V` sesuai Android 6 untuk mencegah lonjakan `3.3 V`. | **Harmless / Kept safe**. |
+| 9 | `venus0` GenPD terbaca `on` pada sebagian boot (`672b0c8`) | `venus0_gdsc` memiliki `.pwrsts = PWRSTS_ON` di upstream `mmcc-msm8974.c:2362` (`gdsc.c:432`), tetapi ketiga clock Venus (`ahb`/`axi`/`vcodec0`) `enable_count=0` dan `venus` berstatus `suspended`. Pada boot bersih `86f95d6`, seluruh 9 domain GenPD (termasuk `oxili_cx`, `mdss`, **`venus0`**) berada di **`off-0`**. | **Root-caused / Verified**. |
+| 10 | Tailscale `router` error: `MARK --set-mark` gagal (`672b0c8`) | `CONFIG_NETFILTER_XT_MARK` belum aktif; setelah diaktifkan (`86f95d6`), `iptables` v4 `ts-forward` langsung sukses, namun `ip6tables-nft` v1.8.13 (Alpine) tetap menolak `MARK` rev 0 tanpa `ip6_tables`. Switching `tailscaled` ke mode native **`TS_DEBUG_FIREWALL_MODE=nftables`** menghilangkan seluruh error. | **FIXED & VERIFIED** (`tailscale status --json`: **`"Health": []`**). |
 
 ---
 
-## Rencana Urutan Pengerjaan (Selesai Semua)
+## Rencana Urutan Pengerjaan (Selesai Semua di `dev` `86f95d6`)
 
-1. **#4 — Idle `mdss` & `venus0` GenPD** — **SELESAI**
+1. **#4 — Idle `mdss` & `venus0` GenPD** — **SELESAI** (seluruh 9 domain `off-0` di `86f95d6`)
 2. **#1 — Venus HW Video Codec (`qcom-venus` + `QCOM_IOMMU`)** — **SELESAI (`58a1011`)**
 3. **#2 — Kamera Depan (`OV5695`, 5 MP)** — **SELESAI ZERO-HACK (`fc596ff`)**
-4. **#3a — Audio Internal (`WCD9306` + `SLIMbus NGD PIO` + `QDSP6`)** — **SELESAI (`be4a26e`)**
-5. **#3b — Kamera Belakang (`OV13850`, 13 MP)** — **SELESAI (`be4a26e`)**
-6. **Terakhir — Tindak lanjut laporan ini** — **SELESAI**
+4. **#3a — Audio Internal (`WCD9306` + `SLIMbus NGD PIO` + `QDSP6`)** — **SELESAI (`be4a26e` → `30c38e8`)**
+5. **#3b — Kamera Belakang (`OV13850`, 13 MP 4-lane)** — **SELESAI (`150b3d0`)**
+6. **#2 — Headphone `HPHL`/`HPHR` & Mic `SLIM TX1` (`ADC1/2/3`)** — **SELESAI (`672b0c8`)**
+7. **Tailscale `XT_MARK` + `nftables` & Headless Adreno A305B GPU (`/dev/dri`)** — **SELESAI (`86f95d6`)**
+8. **Terakhir — Tindak lanjut & sinkronisasi seluruh `bug-report/`** — **SELESAI**

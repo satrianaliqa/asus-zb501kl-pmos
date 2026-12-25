@@ -1,3 +1,12 @@
+## Status Verifikasi Terbaru (2026-12-25, `dev` `86f95d6`)
+
+- **§1 LED (`green:indicator` & `red:indicator`):** **FIXED & VERIFIED** — terdaftar dan aktif (`green=32/511`, `red=0/511`, trigger charging/mmc/rfkill/heartbeat tersedia).
+- **§2 LCD Backlight & Reset:** **FIXED & VERIFIED** — DT hog menjaga `gpio5` dan `gpio25` `out low` sejak awal boot; `mdss_gdsc` collapsed (`off-0`).
+- **§3 Tailscale `nf_tables`:** **FIXED & VERIFIED** — `nf_tables` + `xt_mark` + `TS_DEBUG_FIREWALL_MODE=nftables` → `Health: []`.
+- **§4 CPU OPP `1.4 GHz`:** **FIXED & VERIFIED** — `300000 .. 1401600 kHz` aktif (`0001-spmi-regulator-s2-range1-fix.patch`), default kernel `powersave`, preferensi user `performance` saat AC/USB.
+
+---
+
 # Bug Report: ASUS A007 (`zb501kl`) — LED Indikator PM8226 LPG & LCD Backlight
 
 **Tanggal:** 2026-12-22  
