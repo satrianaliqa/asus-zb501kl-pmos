@@ -8,11 +8,10 @@ are verified.
 
 --- a/drivers/media/i2c/ov5695.c
 +++ b/drivers/media/i2c/ov5695.c
-@@ -35,6 +35,28 @@
- #define OV5695_REG_CTRL_MODE		0x0100
- #define OV5695_REG_MIPI_LANE_CTRL	0x3016
- #define OV5695_MIPI_1_LANE_VAL		0x12
-+
+@@ -906,6 +906,28 @@
+ 				OV5695_REG_VALUE_08BIT, val);
+ }
+ 
 +static char *reg_override = "";
 +module_param(reg_override, charp, 0644);
 +MODULE_PARM_DESC(reg_override, "Temporary dev reg=val comma list applied before STREAMON");
@@ -34,14 +33,14 @@ are verified.
 +		}
 +	}
 +}
- #define OV5695_MODE_SW_STANDBY		0x0
- #define OV5695_MODE_STREAMING		BIT(0)
- 
-@@ -929,6 +951,13 @@
++
+ static int __ov5695_start_stream(struct ov5695 *ov5695)
+ {
+ 	int ret;
+@@ -929,6 +951,12 @@
  	if (ret)
  		return ret;
  
-+	/* Ensure standby before applying any dev register override */
 +	if (reg_override && reg_override[0]) {
 +		ov5695_write_reg(ov5695->client, OV5695_REG_CTRL_MODE,
 +				 OV5695_REG_VALUE_08BIT, OV5695_MODE_SW_STANDBY);
@@ -53,9 +52,9 @@ are verified.
  }
 --- a/drivers/media/i2c/ov13850.c
 +++ b/drivers/media/i2c/ov13850.c
-@@ -67,6 +67,28 @@
- #define OV13850_MIPI_2_LANE_VAL		0x21
- #define OV13850_MIPI_4_LANE_VAL		0x41
+@@ -892,6 +892,28 @@
+ 				 val);
+ }
  
 +static char *reg_override = "";
 +module_param(reg_override, charp, 0644);
@@ -79,9 +78,9 @@ are verified.
 +	}
 +}
 +
- #define OV13850_LANES			2
- #define OV13850_BITS_PER_SAMPLE		10
- 
+ static int __ov13850_start_stream(struct ov13850 *ov13850)
+ {
+ 	int ret;
 @@ -920,6 +942,8 @@
  	if (ret)
  		return ret;
