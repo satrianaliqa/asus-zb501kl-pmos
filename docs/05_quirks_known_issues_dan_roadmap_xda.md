@@ -29,49 +29,38 @@ Dokumen ini mencatat bug yang **sudah berhasil diperbaiki**, peringatan non-fata
 | `hw-breakpoint: CPU 0..3 failed to disable vector catch` | Pembatasan akses register debug CP14 oleh TrustZone | Tidak ada |
 | `msm_hsusb ... Failed to create device link ...` | Urutan probe `msm_hsusb` vs `remoteproc` | Tidak ada |
 
-## 3. Verdict Batasan Kernel Prebuilt (`linux-postmarketos-qcom-msm8226`)
+## 3. Verdict Batasan Historis (Kernel Prebuilt vs Source `v1.2-prod`)
 
-- **GPU Adreno A305 (`/dev/dri`):** Tidak bisa diaktifkan dengan aman di kernel prebuilt karena `# CONFIG_MSM_IOMMU`, `# CONFIG_QCOM_IOMMU`, `# CONFIG_ARM_SMMU` mati. `a3xx_gpu_init` gagal dengan `No memory protection without IOMMU` (`-6`) dan menahan `oxili_cx=on` saat idle. Membutuhkan kernel custom dengan IOMMU (atau pengujian parameter `msm.allow_vram_carveout=1`).
-- **CPU OPP > `787.2 MHz` (`1.2–1.4 GHz`):** `# CONFIG_QCOM_CPR` dan `# CONFIG_ARM_QCOM_CPUFREQ_NVMEM` mati, serta scaling tegangan `pm8226_s2` belum dihubungkan. Menaikkan frekuensi tanpa CPR/scaling tegangan tidak aman.
-- **Audio (`WCD9306`), Video (`venus`), BMS Fuel Gauge (`capacity` %):** Memerlukan kompilasi kernel custom / porting driver (`CONFIG_SND_SOC_QCOM` & `CONFIG_VIDEO_QCOM_VENUS` mati; driver `qpnp-bms` belum ada di mainline).
-- **Modem / SIM (`&modem`):** Firmware bertanda tangan `modem.*`/`mba.*` tidak tersedia di `/system/etc/firmware/`.
-- **Bluetooth (`hci0`) & MicroSD (`sdhc_2`):** Interface siap; pairing (`bluez`) dan kartu MicroSD fisik belum diuji.
+Pada kernel prebuilt lama, GPU, CPU OPP > `787.2 MHz`, audio, Venus, dan kamera tidak aktif. **Mulai `v1.1`–`v1.2-prod` (kernel source `6.16.12` + patch `0001`–`0012`)**, hampir seluruhnya **sudah selesai dan terverifikasi live**:
+- **CPU OPP `300–1401.6 MHz`** — **DONE** (`0001-spmi-regulator-s2-range1-fix.patch`).
+- **Bypass charging (`charge_behaviour`) & VADC** — **DONE** (`0002`, `0003`).
+- **Venus 1.3.2 HW Video Codec (`H.264`/`VP8`)** — **DONE** (`0004`, `0005`, `0007`).
+- **Idle `mdss` & `venus0` GenPD** — **DONE** (`0006`; seluruh 9/9 domain GenPD `off-0` di idle).
+- **Kamera Depan `OV5695` (5 MP, 1-lane) & Belakang `OV13850` (13 MP, 4-lane)** — **DONE** (`0008`, `0009`, `0011`, `linux,cma` `96 MiB`).
+- **Audio `WCD9306` + `SLIMbus NGD PIO` + `QDSP6`** — **DONE** (`0010`, `pcmC0D0p` speaker/`HPHL`/`HPHR` + `pcmC0D1c` mic `ADC1/2/3`).
+- **Headless Adreno A305B GPU (`/dev/dri/renderD128` + `card0`)** — **DONE** (`0012`, `a330_{pm4,pfp}.fw`, `24m VRAM`, `oxili_cx` kembali `off-0`).
+- **Tailscale `XT_MARK` & Native `nftables`** — **DONE** (`Health: []`).
 
-## 4. Roadmap Pengembangan Multimedia & Power (`dev`)
+**Yang masih opsional / belum diuji:**
+- **Integrasi audio userspace (PipeWire / WirePlumber / ALSA UCM2)** dan uji dengar fisik jack 3.5 mm (speaker fisik pada unit pengembang kemungkinan rusak).
+- **BMS Fuel Gauge terpadu (`capacity` %)** di `smbb-bif` (data `vbat_sns`/`vph_pwr`/suhu sudah tersedia lewat IIO VADC).
+- **Pipeline kamera userspace** (`libcamera`/debayer/AE/AWB otomatis).
+- **Modem / SIM (`&modem`):** Firmware bertanda tangan `modem.*`/`mba.*` tidak tersedia di arsip Android 6.
+- **MicroSD (`sdhc_2`)** & **pairing Bluetooth (`bluez`)**: node siap, belum diuji fisik.
+- **Panel LCD & touchscreen (`dsi`)**: sengaja nonaktif untuk mode headless.
 
-Target lanjutan pada branch `dev` (**rilis stabil `v1.1-prod` di `main` / `latest-prod` tetap dibekukan & tidak disentuh**):
+## 4. Ringkasan Pencapaian Multimedia & Power (`v1.2-prod`)
 
-1. **[DONE & VERIFIED @ `7aedb26`] HW Video Encoder/Decoder (`Venus 1.3.2` → `/dev/video0`, `/dev/video1`):**
-   - **Akar masalah & fix utama:**
-     - `venus_region` dipindahkan ke **`0x0f000000` (5 MiB)** (`adsp_region` disusutkan ke `0x0dc00000`, `0x1400000` / 20 MiB sesuai akhir `adsp.mdt`) agar berada di dalam jendela PIL TrustZone (`0x08000000..0x0f500000`). Area lama `0x0f500000..0x0f9fffff` tetap di-reserve `no-map`.
-     - `0007-qcom-iommu-pm-runtime-before-populate.patch` menambahkan `qcom,msm8226-venus-iommu` (`ARM_V7S`, `oas=32`, `no_afe`, `no_stall`, `TLBIVA`, `reset_on_suspend` dengan `VENUS0_RESET` & `ctx_restore`, `qcom,msm-iommu-v1-sec` untuk `venus_cp`/`venus_fw`, serta skip `CB_FSR` probe / guard IRQ saat suspended).
-     - `0005-venus-msm8226-support.patch` menambahkan `qcom,msm8226-venus` (IOVA non-secure `0x40000000..0x7f000000`, `devm_ioremap()`, `vcodec0` min `66.7 MHz` / max `160 MHz`, `pas_shutdown(9)` sebelum `pas_init_image`, toleransi `pas_mem_setup`, release `VBIF_AXI_HALT_CTRL0` & clear `CPU_CS_SCIACMDARG0`, ISR guard, skip 8x8 transform HFI 1xx, dan fix `vdec`/`venc` session release).
-   - **Verifikasi live (`modprobe -a venus_core venus_dec venus_enc`):**
-     - `pas_shutdown(9)=0`, `pas_init_image(9)=0`, `pas_mem_setup(9)=0`, `pas_auth_and_reset(9)=0`, `hfi_core_init=0`, `enum_dec=0`, `enum_enc=0`.
-     - `/dev/video0` (Decoder): `H264`, `VP80`, `VC1G`, `VC1L`, `MPG4`, `MPG2`, `H263`, `XVID` → `NV12`.
-     - `/dev/video1` (Encoder): `NV12` → `H264`, `VP80`, `MPG4`, `H263`.
-     - **Benchmark `ffmpeg` hardware (`v4l2m2m`):**
-       - `h264_v4l2m2m` decode: `320x240` **`12.7x`**, `1280x720` High **`3.65x`** (~104 fps), `1920x1080` High **`1.49x`** (~45 fps).
-       - `vp8_v4l2m2m` encode→decode round-trip (`320x240`): encode **`1.13x`** (30/30 frame), SW decode **`16.5x`** (30/30 frame), HW decode **`6.97x`**.
-       - `h264_v4l2m2m` encode (`320x240` rawvideo NV12): **`6.53x–6.81x`** (30/30 frame, `213 KiB`).
-     - `venus_rt=suspended`, `iommu_rt=suspended` setelah idle, **`0` IOMMU fault / kernel error**.
-     - *Catatan userspace `ffmpeg 9.1`:* wrapper `h264_v4l2m2m` di `ffmpeg 9.1` memaksa `sequence_header_mode=0` (raw `.h264` tanpa SPS/PPS di frame pertama) dan segfault pada `lavfi yuv420p→nv12` inline atau encode `720p`; untuk aplikasi langsung V4L2/GStreamer gunakan `sequence_header_mode=1` (default driver). Fallback software `libx264` tetap tersedia.
-2. **[Planned — setelah #1 selesai] Kamera Depan (`OV5695`, 5 MP → `/dev/video*`):**
-   - Cek kompatibilitas `CAMSS_8x16` di `drivers/media/platform/qcom/camss/camss.c` untuk MSM8226 (`VFE40` `0xfda10000`, `ISPIF` `0xfda0a000`, `CSID1` `0xfda08400`, `CSIPHY1` `0xfda0b000`).
-   - Wire `camss` + `cci` + `ov5695@6c` (MCLK GPIO `26`, reset GPIO `37`, `cam_vdig=1.2V`, `cam_vio=1.8V`, `cam_vana=2.85V`, lane mask `0x03`) di DTS.
-   - Driver `drivers/media/i2c/ov5695.c` sudah ada di Linux 6.16; uji capture via `media-ctl` + `v4l2-ctl`.
-3. **[Planned — setelah #1 selesai] Kamera Belakang (`OV13850`, 13 MP) & Audio Internal (`WCD9306` Tapan):**
-   - Port/adaptasi driver `ov13850.c` (slave `0x20`, ID `0xd850`, reset GPIO `28`, CSIPHY0/CSID0, actuator `0x18`, EEPROM `0x13`) dari downstream atau adaptasi `ov13858.c`.
-   - Port driver ASoC `wcd9306` (Tapan) + machine driver `msm8226-tapan` (`slim@fe12f000`, reset GPIO `72`, MCLK `pm8226` GPIO 1, SPKR VDD `pm8226` GPIO 2, `apr_audio_svc` + `q6afe`/`q6asm`/`q6adm`). Fallback langsung: `snd-usb-audio` (USB Audio Class).
-   - Lengkapi skrip ekstraksi firmware signed untuk `adsp.*`, `venus.*`, dan `sns.reg` (jangan commit binary proprietary ke git).
-4. **[DONE & VERIFIED @ `46ccb4b`] Idle Power Win — Gate `mdss` & `venus0` GenPD:**
-   - Akar masalah: `mmcc-msm8974` deferred-probe di belakang `rpmcc` sehingga melewati `clk_disable_unused()` & `genpd_power_off_unused()`.
-   - Solusi: `0006-mmcc-msm8226-headless-mdss-gate.patch` mematikan 8 branch clock `mdss_*` (`byte0`, `pclk0`, `esc0`, `vsync`, `mdp_lut`, `mdp`, `axi`, `ahb`) dan meng-collapse `mdss_gdsc` (`0x2304: 0xa0282000 → 0x00282001`) saat `qcom,mdss` disabled (headless) sebelum `qcom_cc_really_probe()`.
-   - Verifikasi live: **semua 10 power domain** di `pm_genpd_summary` (`cx_vfc`, `cx_ao`, `cx`, `oxili_cx`, `camss_vfe`, `camss_jpeg`, `mdss`, `venus0`, `usb_hs_hsic`) = **`off-0`**, dan seluruh 8 clock `mdss_*` = **`N`**.
+Detail teknis & perintah penggunaan telah dipisah ke dokumen masing-masing agar tidak menumpuk di satu file:
+- Katalog patch kernel lengkap (`0001`–`0012`): [kernel/patches/README.md](../kernel/patches/README.md)
+- Panduan pakai GPU, Venus, kamera & audio: [06_multimedia_gpu_audio_dan_kamera.md](06_multimedia_gpu_audio_dan_kamera.md)
+- Daftar firmware & partisi aman: [07_firmware_dan_partisi.md](07_firmware_dan_partisi.md)
+- Detail `reserved-memory` & `linux,cma`: [dts/README.md](../dts/README.md)
 
 ## 5. Checklist Publikasi GitHub / XDA
 
-- [ ] **Jangan commit** firmware proprietary (`firmware/signed_wcnss/*`, `WCNSS_*`), maupun kredensial Wi-Fi (`/etc/wifi.conf`).
-- [ ] Sertakan skrip `scripts/extract-wcnss-firmware.sh` untuk mengambil firmware *signed* dari `/system/etc/firmware/` perangkat pengguna.
-- [ ] Pisahkan `device-asus-zb501kl` (`APKBUILD`, `deviceinfo` dengan `ramdisk_offset="0x02000000"`, `modules-initfs`, `kernel-cmdline.conf`) dan patch DTS.
-- [ ] Tambahkan `LICENSE` (`BSD-3-Clause` untuk DTS, `MIT`/`GPL-2.0` untuk skrip).
+- [x] **Jangan commit** firmware proprietary (`*.fw`, `*.mdt`, `*.b0*`, `WCNSS_*`), maupun kredensial Wi-Fi (`wifi.conf`) — dijaga otomatis oleh `CI-Sync dev to main`.
+- [x] Sertakan skrip `scripts/extract-wcnss-firmware.sh` dan dokumentasi ekstraksi firmware lengkap (`07_firmware_dan_partisi.md`).
+- [x] Dokumentasi terstruktur per direktori (`docs/`, `kernel/patches/`, `dts/`, `scripts/`, `twrp/`).
+- [x] Lisensi (`BSD-3-Clause` untuk DTS, `MIT` untuk skrip/overlay/dokumen).
+- [x] Build otomatis GitHub Actions (`dev` & `main`) + Smart TWRP Flashable ZIP (`STAGE_UPDATE` + `BOOT_GUARD`).
