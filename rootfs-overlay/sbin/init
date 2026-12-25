@@ -247,14 +247,19 @@ WEOF
 		fi
 	done
 
-	# Auto-load multimedia stack (Cameras, Venus HW codec, WCD9306/QDSP6 audio)
-	# Idle GenPDs (camss_vfe, venus0, mdss) remain off-0 until actively used.
+	# Auto-load multimedia stack (Cameras, Venus HW codec, headless GPU, WCD9306/QDSP6 audio)
+	# Idle GenPDs (camss_vfe, mdss, oxili_cx) remain off-0 until actively used;
+	# venus0_gdsc is PWRSTS_ON in mainline mmcc-msm8974.c (all 3 Venus clocks gated at idle).
 	if command -v modprobe >/dev/null 2>&1; then
 		modprobe -a i2c_qcom_cci ov5695 ov13850 qcom_camss 2>>"$LOG" \
 			&& log "Cameras loaded (OV5695/OV13850/CAMSS)" || log "Cameras load WARN"
 		if [ -f /lib/firmware/qcom/msm8926/zb501kl/venus.mdt ]; then
 			modprobe venus_core 2>>"$LOG" && sleep 0.5 && modprobe -a venus_dec venus_enc 2>>"$LOG" \
 				&& log "Venus HW codec loaded" || log "Venus load WARN"
+		fi
+		if [ -f /lib/firmware/qcom/a330_pm4.fw ] && [ -f /lib/firmware/qcom/a330_pfp.fw ]; then
+			modprobe msm allow_vram_carveout=1 2>>"$LOG" \
+				&& log "Adreno A305B GPU loaded (headless DRM)" || log "GPU load WARN"
 		fi
 		if [ "$ADSP_UP" = "1" ]; then
 			modprobe -a slimbus slim_qcom_ngd_ctrl snd_soc_wcd9306 apr q6core q6afe q6afe_dai q6asm q6asm_dai q6adm q6routing snd_soc_msm8226 2>>"$LOG" \

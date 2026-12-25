@@ -384,12 +384,16 @@
 };
 
 /*
- * Headless Adreno A305 GPU (&mdss / &gpu) stays disabled on the prebuilt
- * linux-postmarketos-qcom-msm8226 kernel (# CONFIG_MSM_IOMMU / # CONFIG_QCOM_IOMMU):
- * a3xx_gpu_init fails with "No memory protection without IOMMU" (-ENXIO) and
- * leaves oxili_cx power domain stuck "on" at idle.
- * Re-enable only with an IOMMU-enabled kernel or msm.allow_vram_carveout=1 testing.
+ * Headless Adreno A305B GPU (qcom,adreno-305.18 = 0x03000512):
+ * Enable &gpu without &mdss so aboot's MDSS clocks and mdss_gdsc stay
+ * collapsed (0006). 0012-drm-msm-headless-adreno.patch registers the dummy
+ * headless "msm" DRM master (/dev/dri/renderD128 + /dev/dri/card0), using
+ * a330_pm4.fw/a330_pfp.fw and msm.allow_vram_carveout=1 (24 MiB from the
+ * 96 MiB CMA pool) because kgsl_iommu stays unconfigured.
  */
+&gpu {
+	status = "okay";
+};
 
 &pm8226_vadc {
 	channel@0 {

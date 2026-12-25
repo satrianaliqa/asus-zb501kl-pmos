@@ -79,6 +79,8 @@ grep -q "&slimbus->dev" "$KSRC/drivers/base/regmap/regmap-slimbus.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (regmap-slimbus fix) failed!" >&2; exit 1; }
 grep -q "OV13850_MIPI_4_LANE_VAL" "$KSRC/drivers/media/i2c/ov13850.c" \
 	|| { echo "ERROR: 0011-ov13850-camera-driver.patch failed!" >&2; exit 1; }
+grep -q "adreno_mdss_available" "$KSRC/drivers/gpu/drm/msm/adreno/adreno_device.c" \
+	|| { echo "ERROR: 0012-drm-msm-headless-adreno.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
@@ -96,7 +98,7 @@ if [ -f "$REPO_ROOT/kernel/configs/zb501kl.fragment" ]; then
 		fi
 	done
 	# Hard-fail only on core headless networking/boot symbols
-	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_TUN CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE; do
+	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_NETFILTER_XT_MARK CONFIG_TUN CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE; do
 		if ! grep -qE "^${sym}=[ym]$" "$KBUILD/.config"; then
 			echo "ERROR: Required kernel symbol ${sym} was dropped by olddefconfig!" >&2
 			exit 1
