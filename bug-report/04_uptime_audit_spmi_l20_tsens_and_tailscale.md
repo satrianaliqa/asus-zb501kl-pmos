@@ -113,9 +113,25 @@ Secara umum sistem sangat stabil selama uptime >36 jam:
 
 ---
 
-## Rencana Urutan Pengerjaan
+## Status Tindak Lanjut (2026-12-25, post-`be4a26e`)
 
-1. **#1 — Venus HW Video Codec (`qcom-venus` + `QCOM_IOMMU`)** *(sedang diproses — CI `51706654227`)*
-2. **#2 — Kamera Depan (`OV5695`, 5 MP)**
-3. **#3 — Kamera Belakang (`OV13850`, 13 MP) & Audio Internal (`WCD9306`)**
-4. **Terakhir — Tindak lanjut laporan ini (`04_uptime_audit_spmi_l20_tsens_and_tailscale.md`)**
+| # | Temuan | Akar Masalah Terverifikasi | Status |
+| :--- | :--- | :--- | :--- |
+| 1 | SPMI `transaction denied (0x5)` (`t=26–31s`) | [a007-debug-dump](../rootfs-overlay/usr/local/bin/a007-debug-dump) (khusus `dev`, dipanggil `sbin/init:251`) melakukan `grep` pada seluruh `/sys/kernel/debug/regmap/0-00/registers` dan `0-01/registers` sehingga menyapu alamat TrustZone non-APSS. | **FIXED** — dump `regmap` sekarang opt-in via `--with-regmap`. |
+| 2 | `l20: voltage operation not allowed` | `drivers/phy/qualcomm/phy-qcom-usb-hs.c:131` memanggil `regulator_set_voltage_triplet(v3p3, 3050000, 3300000, 3300000)`, sementara `stock_dtb2.dts` dan DTS kita mengunci `pm8226_l20` fixed `3075000–3075000 uV` (`0x2eebb8`). | **Harmless / Kept safe** — jangan naikkan `l20` di atas spek `stock_dtb2.dts` tanpa skematik. |
+| 3 | `fc4a9000.thermal-sensor` (IRQ 55) | Pada boot segar (`be4a26e`), IRQ 55 = `0`. Hanya naik saat suhu tinggi/threshold transition. | **No action needed**. |
+| 4 | Suhu idle `58–60°C` | Governor `performance` (`1.40 GHz`) sesuai preferensi user saat on AC/USB; default kernel tetap `powersave`. | **By design**. |
+| 5 | Blip jaringan `tailscaled.log` IPv6 | Gangguan ISP/router sesaat; pulih otomatis dalam 11 detik. | **No action needed**. |
+| 6 | Race 1x Venus `failed to reset venus core` (`58a1011`, `t=22.5s`) | Muncul sekali tepat setelah flash TWRP pertama pada `58a1011`; tidak berulang pada reboot bersih maupun pada `fc596ff`/`be4a26e`. | **Noted (watch item)**. |
+| 7 | `OV13850` 13 MP CMA `alloc failed` | `v4l2-ctl --stream-mmap` default meminta 4 buffer × `16.56 MB` (`66 MB`), 3 buffer berhasil dialokasikan & capture 3/3 frame (`47.4M`) sukses bersih. | **Optional** — perbesar CMA hanya jika butuh ≥4 buffer 13 MP sekaligus. |
+
+---
+
+## Rencana Urutan Pengerjaan (Selesai Semua)
+
+1. **#4 — Idle `mdss` & `venus0` GenPD** — **SELESAI**
+2. **#1 — Venus HW Video Codec (`qcom-venus` + `QCOM_IOMMU`)** — **SELESAI (`58a1011`)**
+3. **#2 — Kamera Depan (`OV5695`, 5 MP)** — **SELESAI ZERO-HACK (`fc596ff`)**
+4. **#3a — Audio Internal (`WCD9306` + `SLIMbus NGD PIO` + `QDSP6`)** — **SELESAI (`be4a26e`)**
+5. **#3b — Kamera Belakang (`OV13850`, 13 MP)** — **SELESAI (`be4a26e`)**
+6. **Terakhir — Tindak lanjut laporan ini** — **SELESAI**
