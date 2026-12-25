@@ -1,0 +1,121 @@
+# Bug Report / Audit Uptime: ASUS A007 (`zb501kl`) — Temuan Non-Venus (SPMI, L20, TSENS IRQ, Tailscale & Termal)
+
+**Tanggal:** 2026-12-25  
+**Device:** `asus-zb501kl` (ASUS ZenFone Live A007, MSM8928 / PM8226)  
+**Compatible:** `asus,zb501kl`, `qcom,msm8926`, `qcom,msm8226`  
+**OS:** Alpine Linux v3.25 (`armv7l`, headless)  
+**Kernel:** `Linux asus-zb501kl 6.16.12-g57a693c8bfc6-dirty #1 SMP PREEMPT Wed Dec 23 13:33:20 UTC 2026 armv7l Linux` (commit `059637c`)  
+**Uptime saat audit:** `1 hari, 12 jam, 27 menit` (`load average: 0.00, 0.00, 0.00`)  
+**Prioritas:** **Rendah / Dikerjakan TERAKHIR** (setelah Venus `#1` rampung dan kamera depan/belakang `#2` & `#3` selesai).  
+**Status source code:** Belum diubah (*read-only audit*).
+
+---
+
+## Ringkasan Kesehatan Sistem
+
+Secara umum sistem sangat stabil selama uptime >36 jam:
+
+- **Memori:** `58.1 MiB / 1.9 GiB` terpakai (`1.8 GiB` available), swap `0` terpakai (`zram0` 1 GiB + `mmcblk0p39` 3.9 GiB).
+- **Disk `/`:** `1.2G / 9.8G` (12%).
+- **Pstore / ramoops:** `/sys/fs/pstore/` kosong (zero panic/oops/crash).
+- **Level error kernel (di luar Venus):** `kern_err=0`, `kern_warn=0`.
+- **Daya / charger:** `smbb-bif` `status=Charging`, `health=Good`, `present=1`, `charge_behaviour=[auto] inhibit-charge`.
+- **Power domains (sebelum modprobe Venus):** Seluruh 10 genpd `off-0` (termasuk `mdss` dan `venus0`).
+- **Jaringan:** `usb0` `172.16.42.1`, `wlan0` `192.168.11.113`, `tailscale0` `100.87.176.123`.
+
+---
+
+## Daftar Temuan Non-Venus (Untuk Ditindaklanjuti Terakhir)
+
+### 1. Sapuan SPMI `transaction denied (0x5)` saat boot (`t=26.28s–31.09s`)
+
+- **Gejala di `dmesg`:**
+  ```text
+  [   26.288136] spmi spmi-0: pmic_arb_wait_for_done: 0x0 0x0: transaction denied (0x5)
+  ...
+  [   28.102832] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.0: Direct firmware load for qcom/sensors/sns.reg-asus,zb501kl failed with error -2
+  [   28.119140] qcom_sns_reg.qcom-sns-reg qcom_common.sns-reg.0: firmware loaded, error above can be ignored.
+  ...
+  [   31.096032] spmi spmi-0: pmic_arb_wait_for_done: 0x1 0xff: transaction denied (0x5)
+  ```
+- **Dampak:** Tidak berulang selama runtime (`t > 31.1s` bersih). Hanya mengotori ring buffer `dmesg` saat boot.
+- **Rencana investigasi & perbaikan:**
+  - Cari skrip boot / layanan / driver yang membaca rentang alamat SPMI `0x0:0x00..0x1:0xff` pada `t=26s–31s` (mis. `regmap` debugfs dump atau probe sensor/userspace).
+  - Hentikan pembacaan sapuan alamat PMIC yang tidak dimiliki APSS (ditolak PMIC Arbiter dengan status `0x5`).
+
+---
+
+### 2. `l20: voltage operation not allowed` saat event USB
+
+- **Gejala di `dmesg`:**
+  ```text
+  [    6.493153] l20: voltage operation not allowed
+  [10099.509940] l20: voltage operation not allowed
+  [78453.814877] l20: voltage operation not allowed
+  [79139.944729] l20: voltage operation not allowed
+  [79140.034488] l20: voltage operation not allowed
+  [79149.834394] l20: voltage operation not allowed
+  ```
+- **Korelasi:** Muncul saat USB gadget bind (`t=6.49s`) dan bertepatan dengan event colok/cabut USB (`usb-valid=10`, `chg-gone=8` di `/proc/interrupts`).
+- **Akar masalah:** Pada `dts/qcom-msm8928-asus-zb501kl.dts`, `pm8226_l20` (`v3p3-supply` untuk `&usb_hs_phy`) dikunci fixed `3075000–3075000` (`min == max`), sementara driver PHY USB mencoba memanggil `regulator_set_voltage()`.
+- **Dampak:** Minor / tidak memutus koneksi USB, hanya menghasilkan warning log.
+- **Rencana investigasi & perbaikan:**
+  - Cek range tegangan yang diminta driver `phy-msm-usb` / `usb_hs_phy` di mainline Linux 6.16.
+  - Pertimbangkan melonggarkan rentang `pm8226_l20` sesuai datasheet & `stock_dtb2.dts` (mis. `3075000–3300000` bila aman) atau pastikan driver hanya memakai fixed voltage tanpa error log.
+
+---
+
+### 3. Jumlah Interrupt Tinggi pada `fc4a9000.thermal-sensor` (IRQ 55)
+
+- **Bukti di `/proc/interrupts`:**
+  ```text
+  55:    3713417          0          0          0 GIC-0 216 Level     fc4a9000.thermal-sensor
+  ```
+  - Selama 1d12h27m tercatat `3.713.417` interrupt (~28 IRQ/detik rata-rata kumulatif).
+  - Namun pengukuran langsung saat idle (selang 2 detik): `delta_2s=0` (`0 IRQ/s`).
+- **Dampak:** Tidak storming saat idle saat ini, tetapi patut diselidiki pemicunya (mis. saat suhu berada dekat threshold, atau saat governor `performance` / beban tinggi).
+- **Rencana investigasi & perbaikan:**
+  - Pantau `delta` IRQ 55 saat idle vs beban CPU vs suhu >55°C.
+  - Cek konfigurasi polling & trip point `tsens` di DTS (`polling-delay-passive`, `polling-delay`, hysterisis) dan driver `qcom-tsens`.
+
+---
+
+### 4. Suhu Idle Agak Hangat (`58–60°C` di `cpu0-thermal`)
+
+- **Bukti:**
+  - `scaling_governor = performance`, `scaling_cur_freq = 1401600` (1.40 GHz terkunci terus).
+  - Suhu saat audit (idle, USB tercolok):
+    - `cpu0-thermal`: `58–60°C`
+    - `tsens1-thermal`: `57°C`
+    - `tsens0-thermal`: `54–55°C`
+    - `tsens4-thermal`: `52°C`
+    - `cpu1-thermal`: `51°C`
+    - `tsens3-thermal`: `50°C`
+- **Catatan:** Ini sesuai konfigurasi preferensi user di perangkat (governor `performance` saat on AC/USB, default kernel `powersave` jika unconfigured). Tidak perlu diubah di kernel tanpa izin user; dicatat sebagai referensi perbandingan suhu.
+
+---
+
+### 5. Gangguan Jaringan Sementara di `tailscaled.log` (Pulih Otomatis)
+
+- **Bukti di `/run/tailscaled.log` (`2026-12-25 00:52–00:54 UTC`):**
+  - `PollNetMap` / `control: lite map update error` (`context canceled`, `connection reset by peer` ke `192.200.0.107:443`).
+  - `logtail` gagal dial IPv6 (`[2606:b740:1:20::103]:443: connect: network is unreachable`).
+  - `health(warnable=no-derp-connection)` ke relay `Mumbai` sempat error pada `00:53:34`, lalu pulih `ok` pada `00:53:45`.
+- **Dampak:** Gangguan koneksi ISP/router sesaat; Tailscale pulih otomatis tanpa intervensi.
+- **Catatan opsional:** Cek konfigurasi IPv6 di Wi-Fi lokal atau opsi `--no-logs-no-support` bila log `logtail` dianggap terlalu berisik.
+
+---
+
+### 6. Catatan Tambahan Minor (Non-Bug)
+
+- **Perubahan IP DHCP Wi-Fi:** `wlan0` saat audit berada di `192.168.11.113` (sebelumnya `192.168.11.115`). Disarankan reservasi DHCP di router atau tetap memakai Tailscale (`100.87.176.123`) / USB RNDIS (`172.16.42.1`).
+- **Pesan `sns.reg`:** `Direct firmware load for qcom/sensors/sns.reg-asus,zb501kl failed with error -2` langsung diikuti `firmware loaded, error above can be ignored.` (fallback normal ke `sns.reg`).
+
+---
+
+## Rencana Urutan Pengerjaan
+
+1. **#1 — Venus HW Video Codec (`qcom-venus` + `QCOM_IOMMU`)** *(sedang diproses — CI `51706654227`)*
+2. **#2 — Kamera Depan (`OV5695`, 5 MP)**
+3. **#3 — Kamera Belakang (`OV13850`, 13 MP) & Audio Internal (`WCD9306`)**
+4. **Terakhir — Tindak lanjut laporan ini (`04_uptime_audit_spmi_l20_tsens_and_tailscale.md`)**
