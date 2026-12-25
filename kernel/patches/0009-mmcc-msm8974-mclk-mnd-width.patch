@@ -1,0 +1,56 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] clk: qcom: mmcc-msm8974: add missing mnd_width=8 to mclk0-3 & OV5695 reset delay
+
+1. mclk0_clk_src..mclk3_clk_src use M/N=1/5 in F(24000000, P_GPLL0, 5, 1, 5)
+   (and other fractional rates in ftbl_camss_mclk0_3_clk), but mmcc-msm8974.c
+   omitted .mnd_width = 8. Without it, clk_rcg2 skips M/N/D registers and
+   outputs 120 MHz (GPLL0 / 5) instead of 24 MHz! Verified M/N/D registers
+   (0x3368/0x336c/0x3370) exist and latch on MSM8928 silicon.
+2. Bump OV5695 post-reset power-on settle delay from 1 ms to 5 ms to match
+   ZB501KL stock camera power sequence (eeprom@6c).
+
+--- a/drivers/clk/qcom/mmcc-msm8974.c
++++ b/drivers/clk/qcom/mmcc-msm8974.c
+@@ -679,6 +679,7 @@
+ 
+ static struct clk_rcg2 mclk0_clk_src = {
+ 	.cmd_rcgr = 0x3360,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+@@ -692,6 +693,7 @@
+ 
+ static struct clk_rcg2 mclk1_clk_src = {
+ 	.cmd_rcgr = 0x3390,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+@@ -705,6 +707,7 @@
+ 
+ static struct clk_rcg2 mclk2_clk_src = {
+ 	.cmd_rcgr = 0x33c0,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+@@ -718,6 +721,7 @@
+ 
+ static struct clk_rcg2 mclk3_clk_src = {
+ 	.cmd_rcgr = 0x33f0,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+--- a/drivers/media/i2c/ov5695.c
++++ b/drivers/media/i2c/ov5695.c
+@@ -985,7 +985,7 @@
+ 
+ 	gpiod_set_value_cansleep(ov5695->reset_gpio, 0);
+ 
+-	usleep_range(1000, 1200);
++	usleep_range(5000, 6000);
+ 
+ 	return 0;
+ 

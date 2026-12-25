@@ -61,6 +61,9 @@ grep -q "qcom,msm8226-camss" "$KSRC/drivers/media/platform/qcom/camss/camss.c" \
 	|| { echo "ERROR: 0008-camss-msm8226-support.patch failed!" >&2; exit 1; }
 grep -q "vfe_ops_4_0" "$KSRC/drivers/media/platform/qcom/camss/camss-vfe-4-1.c" \
 	|| { echo "ERROR: 0008-camss-msm8226-support.patch (vfe_ops_4_0) failed!" >&2; exit 1; }
+grep -q "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
+	&& grep -A2 "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" | grep -q "\.mnd_width = 8," \
+	|| { echo "ERROR: 0009-mmcc-msm8974-mclk-mnd-width.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
