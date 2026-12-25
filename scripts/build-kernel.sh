@@ -64,6 +64,8 @@ grep -q "vfe_ops_4_0" "$KSRC/drivers/media/platform/qcom/camss/camss-vfe-4-1.c" 
 grep -q "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
 	&& grep -A2 "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" | grep -q "\.mnd_width = 8," \
 	|| { echo "ERROR: 0009-mmcc-msm8974-mclk-mnd-width.patch failed!" >&2; exit 1; }
+grep -q "OV5695_MIPI_1_LANE_VAL" "$KSRC/drivers/media/i2c/ov5695.c" \
+	|| { echo "ERROR: 0009-mmcc-msm8974-mclk-mnd-width.patch (ov5695 1-lane) failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
