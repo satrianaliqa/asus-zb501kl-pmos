@@ -23,6 +23,7 @@ ROOT_PACKAGES = [
     "dhcpcd",
     "e2fsprogs",
     "kmod",
+    "alsa-utils",
 ]
 
 SKIP_DEPS = {"musl", "busybox", "alpine-baselayout", "alpine-keys", "so:libc.musl-armv7.so.1", "/bin/sh"}

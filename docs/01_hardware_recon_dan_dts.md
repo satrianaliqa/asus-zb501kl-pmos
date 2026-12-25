@@ -81,8 +81,18 @@ Penambahan ini mempertahankan penomoran lama `in_voltage7_input` (`vph_pwr`) dan
   - `8226_l20` memang tetap di `0x2eebb8` (`3075000` µV) pada stock → dibiarkan `3075000`.
   - `qcom,iris-vdddig-supply = <0x4a>` sama dengan `vddrfa` (`pm8226_l24`, `1.3–1.35V`) → dibiarkan sesuai stock.
 
-## 4. Eksperimen GPU Adreno A305 (`&mdss` / `&gpu`)
-Pengujian mengaktifkan `&mdss` + `&gpu` (tanpa `&mdss_dsi0`) bersama firmware `a300_pfp.fw` & `a300_pm4.fw` menunjukkan:
-- Kernel prebuilt tidak mengaktifkan `CONFIG_MSM_IOMMU` / `CONFIG_QCOM_IOMMU` / `CONFIG_ARM_SMMU`.
-- `a3xx_gpu_init` gagal dengan `No memory protection without IOMMU` (`-ENXIO` `-6`) dan menahan domain daya `oxili_cx = on` saat idle.
-- Demi stabilitas termal, `&mdss` dan `&gpu` **di-revert ke `disabled`** sehingga semua 9 domain `GenPD` kembali `off-0`.
+## 4. Eksperimen GPU Adreno A305 (`&mdss` / `&gpu`) & Pembaruan `v1.2-prod`
+
+### Fase Awal (Kernel Prebuilt Tanpa IOMMU)
+Pengujian awal pada kernel prebuilt (`linux-postmarketos-qcom-msm8226`, tanpa `CONFIG_QCOM_IOMMU`) gagal dengan `No memory protection without IOMMU` (`-ENXIO`) sehingga `&mdss` & `&gpu` sempat dinonaktifkan.
+
+### Status Terkini (`v1.2-prod`, Kernel Source `6.16.12` + Patch `0001`–`0012`)
+Setelah berpindah ke kompilasi **from-source** ([`kernel/patches/README.md`](../kernel/patches/README.md)), seluruh blok utama berikut sudah aktif dan terverifikasi:
+- **`linux,cma` (`96 MiB`, `reusable`, `0x7a000000`)** — dipakai bersama oleh GPU VRAM carveout (`24 MiB`) dan CAMSS 13 MP.
+- **CPU `pm8226_s2` (`0001`)** — penuh **`300–1401.6 MHz`** (1.80×) + **6 zona `TSENS`**.
+- **Headless Adreno A305B (`&gpu`, `0012`)** — `/dev/dri/renderD128` + `/dev/dri/card0` aktif (`a330_{pm4,pfp}.fw`, `allow_vram_carveout=1`), sementara **`&mdss` tetap nonaktif** (`off-0`).
+- **Venus 1.3.2 (`0004`, `0005`, `0007`)** — `venus_region` di `0x0f000000` (`5 MiB`), `venus_iommu` (`ARM_V7S`), `H.264`/`VP8` HW encode/decode.
+- **Kamera (`0008`, `0009`, `0011`)** — `&cci` berbagi `cam_mclk0` (`gpio26`, `24 MHz`) untuk `OV5695` 1-lane (5 MP) dan `OV13850` 4-lane (13 MP).
+- **Audio (`0010`)** — `cdc_mclk` `9.6 MHz`, `slim_ngd` PIO, `wcd9306` (5 supply), `sound` (`mm1`/`mm2`, `SLIMBUS_0_RX`/`TX`, `AMIC1`/`AMIC2` micbias).
+
+Lihat peta memori lengkap di [dts/README.md](../dts/README.md) dan panduan pemakaian di [06_multimedia_gpu_audio_dan_kamera.md](06_multimedia_gpu_audio_dan_kamera.md).

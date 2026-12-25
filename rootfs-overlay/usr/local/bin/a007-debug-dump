@@ -1,6 +1,13 @@
 #!/bin/sh
 # Comprehensive hardware & kernel diagnostic snapshot for dev builds
 OUT="${1:-/run/debug-boot-snapshot.txt}"
+WITH_REGMAP=0
+if [ "${1:-}" = "--with-regmap" ]; then
+	WITH_REGMAP=1
+	OUT="${2:-/run/debug-boot-snapshot.txt}"
+elif [ "${2:-}" = "--with-regmap" ]; then
+	WITH_REGMAP=1
+fi
 {
 	echo "=== ASUS ZB501KL DEBUG SNAPSHOT ($(date -u)) ==="
 	echo "Kernel: $(uname -a)"
@@ -31,10 +38,12 @@ OUT="${1:-/run/debug-boot-snapshot.txt}"
 	echo "--- gpio (selected + pm8226 mpps) ---"
 	cat /sys/kernel/debug/gpio 2>/dev/null | grep -E "gpio5 |gpio25 |gpio38 |gpio106|mpp" || true
 	echo ""
-	echo "--- regmap: PM8226 MPP4/6, LPG ch0/ch5, SMBB ---"
-	grep -E "^(a34|a54|104|105|106)" /sys/kernel/debug/regmap/0-00/registers 2>/dev/null || true
-	grep -E "^(b14|b1e|b64|b6e)" /sys/kernel/debug/regmap/0-01/registers 2>/dev/null || true
-	echo ""
+	if [ "$WITH_REGMAP" = "1" ]; then
+		echo "--- regmap: PM8226 MPP4/6, LPG ch0/ch5, SMBB ---"
+		grep -E "^(a34|a54|104|105|106)" /sys/kernel/debug/regmap/0-00/registers 2>/dev/null || true
+		grep -E "^(b14|b1e|b64|b6e)" /sys/kernel/debug/regmap/0-01/registers 2>/dev/null || true
+		echo ""
+	fi
 	echo "--- regulator_summary ---"
 	cat /sys/kernel/debug/regulator/regulator_summary 2>/dev/null || true
 	echo ""

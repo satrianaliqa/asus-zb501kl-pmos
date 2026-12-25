@@ -1,6 +1,25 @@
-# 02 — Build Kernel, DTB, Rootfs, dan Boot Image
+# 02 — Build Kernel, DTB, Rootfs, Boot Image & Smart TWRP ZIP
 
-Seluruh artefak build berada di workspace `./`. Port ini menggunakan paket kernel prebuilt resmi postmarketOS `linux-postmarketos-qcom-msm8226` **6.16.12-r4**.
+> [!IMPORTANT]
+> **Pembaruan `v1.1`–`v1.2-prod`:** Build sekarang mengompilasi **kernel Linux `6.16.12` penuh dari source** (submodule `kernel/linux` = `msm8226-mainline/linux` `v6.16.12-msm8226-u2`) dengan patch [`0001`–`0012`](../kernel/patches/README.md) dan fragment [`kernel/configs/zb501kl.fragment`](../kernel/configs/zb501kl.fragment) melalui [`scripts/build-all.sh`](../scripts/build-all.sh) (otomatis di GitHub Actions). Catatan prebuilt `.apk` di bawah disimpan sebagai referensi historis/alternatif `--kernel-apk`.
+
+```bash
+# Build production penuh dari source (output di out/ termasuk zb501kl-pmos-prod.zip)
+./scripts/build-all.sh --profile prod
+
+# Build dev/debug (menyertakan a007-debug-dump & verbose boot logs)
+./scripts/build-all.sh --profile dev
+
+# Build 100% offline dengan kernel lokal + cache APK lokal
+./scripts/build-kernel.sh kernel/linux build/local-kernel
+./scripts/build-all.sh --profile prod --offline --kernel-dir build/local-kernel
+```
+
+Lihat daftar lengkap skrip di [scripts/README.md](../scripts/README.md) dan detail kemasan ZIP di [twrp/README.md](../twrp/README.md).
+
+---
+
+Seluruh artefak build lama berada di workspace `./`. Port awal menggunakan paket kernel prebuilt resmi postmarketOS `linux-postmarketos-qcom-msm8226` **6.16.12-r4**.
 
 ## 1. Struktur Workspace
 

@@ -66,3 +66,14 @@ COUNTRY="ID"
 ## 7. Hook Startup Kustom (`/etc/local.d/*.start`)
 
 Semua skrip executable (`chmod +x`) berakhiran `.start` di `/etc/local.d/` dijalankan otomatis di background saat akhir boot dan dilog ke `/run/boot.log`.
+
+## 8. Catatan Tailscale IPv6 (`nf_tables`) & Multimedia
+
+- **Tailscale (`Health: []`):** Di Alpine edge (`ip6tables-nft` v1.8.13), `ip6tables` dapat menolak target `MARK` rev 0 tanpa `ip6_tables` meski `xt_mark.ko` sudah aktif. Jalankan `tailscaled` dengan mode native **`nftables`** di `/etc/local.d/tailscale.start`:
+  ```sh
+  TS_DEBUG_FIREWALL_MODE=nftables nohup /usr/sbin/tailscaled \
+      --state=/var/lib/tailscale/tailscaled.state \
+      --socket=/run/tailscale/tailscaled.sock \
+      >/run/tailscaled.log 2>&1 &
+  ```
+- **GPU, Venus, Kamera & Audio:** Lihat panduan perintah lengkap di [06_multimedia_gpu_audio_dan_kamera.md](06_multimedia_gpu_audio_dan_kamera.md).

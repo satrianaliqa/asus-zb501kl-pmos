@@ -12,6 +12,9 @@
 #include "msm8926.dtsi"
 #include "pm8226.dtsi"
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 
 /delete-node/ &adsp_region;
 /delete-node/ &mba_region;
@@ -36,6 +39,101 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
+	};
+
+	/* Front camera OV5695 GPIO-gated rails (from stock eeprom@6c) */
+	cam1_1v8_reg: regulator-cam1-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		vin-supply = <&pm8226_l27>;
+	};
+
+	cam1_2v8_reg: regulator-cam1-2v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam1_2v8";
+		regulator-min-microvolt = <2850000>;
+		regulator-max-microvolt = <2850000>;
+		gpio = <&tlmm 13 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <1000>;
+		vin-supply = <&pm8226_l28>;
+	};
+
+	/*
+	 * WCD9306 (tapan) MCLK: RPM div_clk1 routed through PM8226 GPIO1 (func1).
+	 * PM8226 DIV_CTL1 = 0x02 divides 19.2 MHz XO by 2 -> 9.6 MHz exact.
+	 */
+	cdc_mclk: clock-cdc-mclk {
+		compatible = "fixed-factor-clock";
+		clocks = <&rpmcc RPM_SMD_DIV_CLK1>;
+		clock-div = <2>;
+		clock-mult = <1>;
+		#clock-cells = <0>;
+		clock-output-names = "cdc_mclk";
+	};
+
+	sound {
+		compatible = "qcom,msm8226-sndcard";
+		model = "zb501kl";
+		pinctrl-names = "default";
+		pinctrl-0 = <&spkr_vdd_default>;
+		spkr-vdd-gpios = <&pm8226_gpios 2 GPIO_ACTIVE_HIGH>;
+		audio-routing = "SPK_OUT", "EXT_VDD_SPKR",
+				"AMIC1", "MIC BIAS1 External",
+				"AMIC2", "MIC BIAS2 External";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		slim-rx-dai-link {
+			link-name = "SLIMBUS_0_RX";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_RX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9306 0>;
+			};
+		};
+
+		slim-tx-dai-link {
+			link-name = "SLIMBUS_0_TX";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9306 1>;
+			};
+		};
 	};
 
 	gpio-keys {
@@ -74,7 +172,23 @@
 		};
 
 		adsp_region: adsp@dc00000 {
-			reg = <0x0dc00000 0x1900000>;
+			/* Exact end of adsp.mdt (0x0ed88000 + 0x278000 = 0x0f000000) */
+			reg = <0x0dc00000 0x1400000>;
+			no-map;
+		};
+
+		/*
+		 * MSM8226/MSM8928 TZ PIL carveout ends at 0x0f500000: place Venus
+		 * firmware in the 5 MiB tail after ADSP (0x0f000000..0x0f500000).
+		 */
+		venus_region: venus@f000000 {
+			reg = <0x0f000000 0x500000>;
+			no-map;
+		};
+
+		/* Keep stock 0x0f500000..0x0f9fffff reserved so Linux never allocates over it */
+		reserved_venus_old@f500000 {
+			reg = <0x0f500000 0x500000>;
 			no-map;
 		};
 
@@ -98,6 +212,15 @@
 			pmsg-size = <0x40000>;
 			ecc-size = <0>;
 		};
+
+		/* Reusable 96 MiB CMA pool (headroom for 4+ simultaneous 13 MP buffers + Venus) */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x06000000>;
+			alignment = <0x00400000>;
+			linux,cma-default;
+		};
 	};
 };
 
@@ -115,6 +238,62 @@
 
 &blsp1_uart2 {
 	status = "okay";
+};
+
+&cci {
+	/* Share gpio26 cam_mclk0 mux here so both ov5695 and ov13850 avoid -EBUSY */
+	pinctrl-0 = <&cci_default &cam_mclk0_default>;
+	status = "okay";
+};
+
+&cci_i2c0 {
+	/* Rear camera: OmniVision OV13850 (13 MP, 4-lane CSI2 on CSIPHY0/CSID0; LN0/2/3/4 data, LN1 clk; stock mask=0x1f) */
+	ov13850: camera@10 {
+		compatible = "ovti,ov13850";
+		reg = <0x10>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		clock-names = "xvclk";
+
+		reset-gpios = <&tlmm 28 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&pm8226_l28>;
+		dovdd-supply = <&pm8226_l27>;
+		dvdd-supply = <&pm8226_l5>;
+
+		port {
+			ov13850_ep: endpoint {
+				remote-endpoint = <&csiphy0_ep>;
+				clock-lanes = <1>;
+				data-lanes = <0 2 3 4>;
+				link-frequencies = /bits/ 64 <300000000>;
+			};
+		};
+	};
+
+	/* Front camera: OmniVision OV5695 (5 MP, 1-lane CSI2 on CSIPHY1/CSID1; stock mask=0x03) */
+	ov5695: camera@36 {
+		compatible = "ovti,ov5695";
+		reg = <0x36>;
+
+		clocks = <&mmcc CAMSS_MCLK0_CLK>;
+		clock-names = "xvclk";
+
+		reset-gpios = <&tlmm 37 GPIO_ACTIVE_LOW>;
+
+		avdd-supply = <&cam1_2v8_reg>;
+		dovdd-supply = <&cam1_1v8_reg>;
+		dvdd-supply = <&pm8226_l5>;
+
+		port {
+			ov5695_ep: endpoint {
+				remote-endpoint = <&csiphy1_ep>;
+				clock-lanes = <1>;
+				data-lanes = <0>;
+				link-frequencies = /bits/ 64 <420000000>;
+			};
+		};
+	};
 };
 
 &pm8226_spmi_regulators {
@@ -205,12 +384,16 @@
 };
 
 /*
- * Headless Adreno A305 GPU (&mdss / &gpu) stays disabled on the prebuilt
- * linux-postmarketos-qcom-msm8226 kernel (# CONFIG_MSM_IOMMU / # CONFIG_QCOM_IOMMU):
- * a3xx_gpu_init fails with "No memory protection without IOMMU" (-ENXIO) and
- * leaves oxili_cx power domain stuck "on" at idle.
- * Re-enable only with an IOMMU-enabled kernel or msm.allow_vram_carveout=1 testing.
+ * Headless Adreno A305B GPU (qcom,adreno-305.18 = 0x03000512):
+ * Enable &gpu without &mdss so aboot's MDSS clocks and mdss_gdsc stay
+ * collapsed (0006). 0012-drm-msm-headless-adreno.patch registers the dummy
+ * headless "msm" DRM master (/dev/dri/renderD128 + /dev/dri/card0), using
+ * a330_pm4.fw/a330_pfp.fw and msm.allow_vram_carveout=1 (24 MiB from the
+ * 96 MiB CMA pool) because kgsl_iommu stays unconfigured.
  */
+&gpu {
+	status = "okay";
+};
 
 &pm8226_vadc {
 	channel@0 {
@@ -519,6 +702,306 @@
 	status = "okay";
 };
 
+&adsp {
+	firmware-name = "qcom/msm8926/zb501kl/adsp.mdt";
+	status = "okay";
+
+	smd-edge {
+		apr {
+			compatible = "qcom,apr-v2";
+			qcom,smd-channels = "apr_audio_svc";
+			qcom,domain = <APR_DOMAIN_ADSP>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			service@3 {
+				compatible = "qcom,q6core";
+				reg = <APR_SVC_ADSP_CORE>;
+			};
+
+			service@4 {
+				compatible = "qcom,q6afe";
+				reg = <APR_SVC_AFE>;
+
+				q6afedai: dais {
+					compatible = "qcom,q6afe-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+				};
+			};
+
+			service@7 {
+				compatible = "qcom,q6asm";
+				reg = <APR_SVC_ASM>;
+
+				q6asmdai: dais {
+					compatible = "qcom,q6asm-dais";
+					#address-cells = <1>;
+					#size-cells = <0>;
+					#sound-dai-cells = <1>;
+
+					dai@0 {
+						reg = <0>;
+						direction = <Q6ASM_DAI_RX>;
+					};
+
+					dai@1 {
+						reg = <1>;
+						direction = <Q6ASM_DAI_TX>;
+					};
+				};
+			};
+
+			service@8 {
+				compatible = "qcom,q6adm";
+				reg = <APR_SVC_ADM>;
+
+				q6routing: routing {
+					compatible = "qcom,q6adm-routing";
+					#sound-dai-cells = <0>;
+				};
+			};
+		};
+	};
+};
+
+&pm8226_gpios {
+	/* Stock dtb_2.dtb gpio@c000: vin-sel = 3, out-strength = 3, src-sel = 2 (func1 = DIV_CLK1) */
+	cdc_mclk_default: cdc-mclk-state {
+		pins = "gpio1";
+		function = "func1";
+		output-low;
+		power-source = <3>;
+		qcom,drive-strength = <3>;
+		bias-disable;
+	};
+
+	/* Stock dtb_2.dtb gpio@c100: vin-sel = 3, out-strength = 3 (EXT_VDD_SPKR) */
+	spkr_vdd_default: spkr-vdd-state {
+		pins = "gpio2";
+		function = "normal";
+		output-low;
+		power-source = <3>;
+		qcom,drive-strength = <3>;
+		bias-disable;
+	};
+};
+
+&soc {
+	/*
+	 * MSM8226/MSM8928 Venus SMMU (qcom,msm8226-venus-iommu).
+	 * Parent reg omitted so TrustZone keeps global/SMR/BFB ownership.
+	 * No power-domains: mmcc's PWRSTS_ON venus0_gdsc turns "off" into
+	 * VENUS0_RESET with the bus live; qcom_iommu manages resets instead.
+	 */
+	venus_iommu: iommu@fdc84000 {
+		compatible = "qcom,msm8226-venus-iommu";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		#iommu-cells = <1>;
+		ranges = <0 0xfdc84000 0x10000>;
+		clocks = <&mmcc VENUS0_AHB_CLK>,
+			 <&mmcc VENUS0_AXI_CLK>,
+			 <&mmcc VENUS0_VCODEC0_CLK>;
+		clock-names = "iface", "bus", "tbu";
+		resets = <&mmcc 2>; /* VENUS0_RESET */
+		qcom,iommu-secure-id = <0>;
+
+		/* venus_ns (CB0 at 0xfdc8c000) */
+		iommu-ctx@8000 {
+			compatible = "qcom,msm-iommu-v1-ns";
+			reg = <0x8000 0x1000>;
+			qcom,ctx-asid = <0>;
+			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		/* venus_cp (CB1 at 0xfdc8d000, TZ-owned secure context) */
+		iommu-ctx@9000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0x9000 0x1000>;
+			qcom,ctx-asid = <1>;
+			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+		};
+
+		/* venus_fw (CB2 at 0xfdc8e000, TZ-owned secure context) */
+		iommu-ctx@a000 {
+			compatible = "qcom,msm-iommu-v1-sec";
+			reg = <0xa000 0x1000>;
+			qcom,ctx-asid = <2>;
+			interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
+		};
+	};
+
+	venus: video-codec@fdc00000 {
+		compatible = "qcom,msm8226-venus";
+		reg = <0xfdc00000 0xff000>;
+		interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&mmcc VENUS0_VCODEC0_CLK>,
+			 <&mmcc VENUS0_AHB_CLK>,
+			 <&mmcc VENUS0_AXI_CLK>;
+		clock-names = "core", "iface", "bus";
+		iommus = <&venus_iommu 0>;
+		memory-region = <&venus_region>;
+		firmware-name = "qcom/msm8926/zb501kl/venus.mdt";
+		operating-points-v2 = <&venus_opp_table>;
+
+		video-decoder {
+			compatible = "venus-decoder";
+		};
+
+		video-encoder {
+			compatible = "venus-encoder";
+		};
+
+		venus_opp_table: opp-table {
+			compatible = "operating-points-v2";
+
+			opp-66700000 {
+				opp-hz = /bits/ 64 <66700000>;
+			};
+
+			opp-133330000 {
+				opp-hz = /bits/ 64 <133330000>;
+			};
+
+			opp-160000000 {
+				opp-hz = /bits/ 64 <160000000>;
+			};
+		};
+	};
+
+	/*
+	 * Camera Subsystem (2x CSIPHY, 2x CSID, ISPIF, VFE 4.0 + VBIF).
+	 * No iommus property: camss falls back to CMA (vb2_dma_contig) via
+	 * 0008-camss-msm8226-support.patch, avoiding TZ vfe_iommu ownership.
+	 */
+	camss: camss@fda0ac00 {
+		compatible = "qcom,msm8226-camss";
+		reg = <0xfda0ac00 0x200>,	/* csiphy0 */
+		      <0xfda00030 0x4>,		/* csiphy0_clk_mux */
+		      <0xfda0b000 0x200>,	/* csiphy1 */
+		      <0xfda00038 0x4>,		/* csiphy1_clk_mux */
+		      <0xfda08000 0x100>,	/* csid0 */
+		      <0xfda08400 0x100>,	/* csid1 */
+		      <0xfda0a000 0x500>,	/* ispif */
+		      <0xfda00020 0x10>,	/* csi_clk_mux */
+		      <0xfda10000 0x1000>,	/* vfe0 */
+		      <0xfda40000 0x200>;	/* vfe0_vbif */
+		reg-names = "csiphy0", "csiphy0_clk_mux",
+			    "csiphy1", "csiphy1_clk_mux",
+			    "csid0", "csid1",
+			    "ispif", "csi_clk_mux",
+			    "vfe0", "vfe0_vbif";
+		interrupts = <GIC_SPI 78 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 79 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 51 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 52 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 55 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 57 IRQ_TYPE_EDGE_RISING>;
+		interrupt-names = "csiphy0", "csiphy1",
+				  "csid0", "csid1",
+				  "ispif", "vfe0";
+		clocks = <&mmcc CAMSS_TOP_AHB_CLK>,
+			 <&mmcc CAMSS_ISPIF_AHB_CLK>,
+			 <&mmcc CAMSS_PHY0_CSI0PHYTIMER_CLK>,
+			 <&mmcc CAMSS_PHY1_CSI1PHYTIMER_CLK>,
+			 <&mmcc CAMSS_CSI0_AHB_CLK>,
+			 <&mmcc CAMSS_CSI0_CLK>,
+			 <&mmcc CAMSS_CSI0PHY_CLK>,
+			 <&mmcc CAMSS_CSI0PIX_CLK>,
+			 <&mmcc CAMSS_CSI0RDI_CLK>,
+			 <&mmcc CAMSS_CSI1_AHB_CLK>,
+			 <&mmcc CAMSS_CSI1_CLK>,
+			 <&mmcc CAMSS_CSI1PHY_CLK>,
+			 <&mmcc CAMSS_CSI1PIX_CLK>,
+			 <&mmcc CAMSS_CSI1RDI_CLK>,
+			 <&mmcc CAMSS_MICRO_AHB_CLK>,
+			 <&mmcc CAMSS_VFE_VFE0_CLK>,
+			 <&mmcc CAMSS_CSI_VFE0_CLK>,
+			 <&mmcc CAMSS_VFE_VFE_AHB_CLK>,
+			 <&mmcc CAMSS_VFE_VFE_AXI_CLK>;
+		clock-names = "top_ahb", "ispif_ahb",
+			      "csiphy0_timer", "csiphy1_timer",
+			      "csi0_ahb", "csi0", "csi0_phy", "csi0_pix", "csi0_rdi",
+			      "csi1_ahb", "csi1", "csi1_phy", "csi1_pix", "csi1_rdi",
+			      "ahb",
+			      "vfe0", "csi_vfe0", "vfe_ahb", "vfe_axi";
+		vdda-supply = <&pm8226_l4>;
+		power-domains = <&mmcc CAMSS_VFE_GDSC>;
+		status = "okay";
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/* Rear camera OV13850 on CSIPHY0 / CSID0 (4-lane CSI2: LN0/2/3/4 data, LN1 clk) */
+			port@0 {
+				reg = <0>;
+				csiphy0_ep: endpoint {
+					bus-type = <4>;
+					clock-lanes = <1>;
+					data-lanes = <0 2 3 4>;
+					remote-endpoint = <&ov13850_ep>;
+				};
+			};
+
+			/* Front camera OV5695 on CSIPHY1 / CSID1 (1-lane CSI2: LN0 data, LN1 clk) */
+			port@1 {
+				reg = <1>;
+				csiphy1_ep: endpoint {
+					bus-type = <4>;
+					clock-lanes = <1>;
+					data-lanes = <0>;
+					remote-endpoint = <&ov5695_ep>;
+				};
+			};
+		};
+	};
+
+	/*
+	 * SLIMbus NGD (PIO mode via qcom,slim-ngd-v1.3.0) + WCD9306 (tapan) codec.
+	 * Matches stock dtb_2.dtb slim@fe12f000 (IRQ 163), EA 00 01 e0 00 17 02,
+	 * reset TLMM GPIO 72, supplies S4/L25/L6/L4.
+	 */
+	slim_ngd: slim-ngd@fe12f000 {
+		compatible = "qcom,slim-ngd-v1.3.0";
+		reg = <0xfe12f000 0x35000>;
+		interrupts = <GIC_SPI 163 IRQ_TYPE_LEVEL_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "okay";
+
+		slim@1 {
+			reg = <1>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			wcd9306_ifd: ifd@0,0 {
+				compatible = "slim217,e0";
+				reg = <0 0>;
+			};
+
+			wcd9306: codec@1,0 {
+				compatible = "slim217,e0";
+				reg = <1 0>;
+				slim-ifc-dev = <&wcd9306_ifd>;
+				#sound-dai-cells = <1>;
+				reset-gpios = <&tlmm 72 GPIO_ACTIVE_LOW>;
+				clocks = <&cdc_mclk>;
+				clock-names = "mclk";
+				pinctrl-names = "default";
+				pinctrl-0 = <&cdc_mclk_default>;
+				vdd-buck-supply = <&pm8226_s4>;
+				vdd-buckhelper-supply = <&pm8226_l25>;
+				vdd-h-supply = <&pm8226_l6>;
+				vdd-px-supply = <&pm8226_l6>;
+				vdd-cx-supply = <&pm8226_l4>;
+			};
+		};
+	};
+};
+
 &smbb {
 	/* Verified from stock_dtb2.dts: Hydra 2650mAh 4.38V (safe cap 4.35V / 1.5A) */
 	qcom,fast-charge-safe-current = <1500000>;
@@ -546,6 +1029,13 @@
 		gpios = <25 GPIO_ACTIVE_HIGH>;
 		output-low;
 		line-name = "lcd-reset-off";
+	};
+
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio26";
+		function = "cam_mclk0";
+		drive-strength = <2>;
+		bias-disable;
 	};
 
 	sdhc2_cd_default: sdhc2-cd-default-state {

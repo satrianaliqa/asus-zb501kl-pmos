@@ -1,0 +1,126 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & settle delay
+
+1. mclk0_clk_src..mclk3_clk_src use M/N=1/5 in F(24000000, P_GPLL0, 5, 1, 5)
+   but mmcc-msm8974.c omitted .mnd_width = 8, outputting 120 MHz instead of
+   24 MHz. Verified M/N/D registers (0x3368/0x336c/0x3370) latch on MSM8928.
+2. OV5695:
+   - Bump post-reset settle delay from 1 ms to 5 ms (matches stock eeprom@6c).
+   - Parse DT MIPI CSI-2 num_data_lanes and program 0x3016 = 0x12 when wired
+     as 1-lane (as on ASUS ZB501KL, stock csi-lane-mask = <0x03>).
+
+--- a/drivers/clk/qcom/mmcc-msm8974.c
++++ b/drivers/clk/qcom/mmcc-msm8974.c
+@@ -679,6 +679,7 @@
+ 
+ static struct clk_rcg2 mclk0_clk_src = {
+ 	.cmd_rcgr = 0x3360,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+@@ -692,6 +693,7 @@
+ 
+ static struct clk_rcg2 mclk1_clk_src = {
+ 	.cmd_rcgr = 0x3390,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+@@ -705,6 +707,7 @@
+ 
+ static struct clk_rcg2 mclk2_clk_src = {
+ 	.cmd_rcgr = 0x33c0,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+@@ -718,6 +721,7 @@
+ 
+ static struct clk_rcg2 mclk3_clk_src = {
+ 	.cmd_rcgr = 0x33f0,
++	.mnd_width = 8,
+ 	.hid_width = 5,
+ 	.parent_map = mmcc_xo_mmpll0_mmpll1_gpll0_map,
+ 	.freq_tbl = ftbl_camss_mclk0_3_clk,
+--- a/drivers/media/i2c/ov5695.c
++++ b/drivers/media/i2c/ov5695.c
+@@ -12,11 +12,13 @@
+ #include <linux/i2c.h>
+ #include <linux/module.h>
+ #include <linux/pm_runtime.h>
++#include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/sysfs.h>
+ #include <media/media-entity.h>
+ #include <media/v4l2-async.h>
+ #include <media/v4l2-ctrls.h>
++#include <media/v4l2-fwnode.h>
+ #include <media/v4l2-subdev.h>
+ 
+ #ifndef V4L2_CID_DIGITAL_GAIN
+@@ -31,6 +33,8 @@
+ #define OV5695_REG_CHIP_ID		0x300a
+ 
+ #define OV5695_REG_CTRL_MODE		0x0100
++#define OV5695_REG_MIPI_LANE_CTRL	0x3016
++#define OV5695_MIPI_1_LANE_VAL		0x12
+ #define OV5695_MODE_SW_STANDBY		0x0
+ #define OV5695_MODE_STREAMING		BIT(0)
+ 
+@@ -96,6 +100,7 @@
+ 	struct i2c_client	*client;
+ 	struct clk		*xvclk;
+ 	struct gpio_desc	*reset_gpio;
++	unsigned int		num_data_lanes;
+ 	struct regulator_bulk_data supplies[OV5695_NUM_SUPPLIES];
+ 
+ 	struct v4l2_subdev	subdev;
+@@ -912,6 +917,13 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (ov5695->num_data_lanes == 1) {
++		ret = ov5695_write_reg(ov5695->client, OV5695_REG_MIPI_LANE_CTRL,
++				       OV5695_REG_VALUE_08BIT, OV5695_MIPI_1_LANE_VAL);
++		if (ret)
++			return ret;
++	}
++
+ 	/* In case these controls are set before streaming */
+ 	ret = __v4l2_ctrl_handler_setup(&ov5695->ctrl_handler);
+ 	if (ret)
+@@ -985,7 +997,7 @@
+ 
+ 	gpiod_set_value_cansleep(ov5695->reset_gpio, 0);
+ 
+-	usleep_range(1000, 1200);
++	usleep_range(5000, 6000);
+ 
+ 	return 0;
+ 
+@@ -1263,6 +1275,24 @@
+ 
+ 	ov5695->client = client;
+ 	ov5695->cur_mode = &supported_modes[0];
++	ov5695->num_data_lanes = OV5695_LANES;
++
++	{
++		struct fwnode_handle *ep;
++		struct v4l2_fwnode_endpoint bus_cfg = {
++			.bus_type = V4L2_MBUS_CSI2_DPHY,
++		};
++
++		ep = fwnode_graph_get_next_endpoint(dev_fwnode(dev), NULL);
++		if (ep) {
++			if (!v4l2_fwnode_endpoint_parse(ep, &bus_cfg) &&
++			    (bus_cfg.bus.mipi_csi2.num_data_lanes == 1 ||
++			     bus_cfg.bus.mipi_csi2.num_data_lanes == 2))
++				ov5695->num_data_lanes =
++					bus_cfg.bus.mipi_csi2.num_data_lanes;
++			fwnode_handle_put(ep);
++		}
++	}
+ 
+ 	ov5695->xvclk = devm_clk_get(dev, "xvclk");
+ 	if (IS_ERR(ov5695->xvclk)) {

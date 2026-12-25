@@ -29,17 +29,38 @@ Dokumen ini mencatat bug yang **sudah berhasil diperbaiki**, peringatan non-fata
 | `hw-breakpoint: CPU 0..3 failed to disable vector catch` | Pembatasan akses register debug CP14 oleh TrustZone | Tidak ada |
 | `msm_hsusb ... Failed to create device link ...` | Urutan probe `msm_hsusb` vs `remoteproc` | Tidak ada |
 
-## 3. Verdict Batasan Kernel Prebuilt (`linux-postmarketos-qcom-msm8226`)
+## 3. Verdict Batasan Historis (Kernel Prebuilt vs Source `v1.2-prod`)
 
-- **GPU Adreno A305 (`/dev/dri`):** Tidak bisa diaktifkan dengan aman di kernel prebuilt karena `# CONFIG_MSM_IOMMU`, `# CONFIG_QCOM_IOMMU`, `# CONFIG_ARM_SMMU` mati. `a3xx_gpu_init` gagal dengan `No memory protection without IOMMU` (`-6`) dan menahan `oxili_cx=on` saat idle. Membutuhkan kernel custom dengan IOMMU (atau pengujian parameter `msm.allow_vram_carveout=1`).
-- **CPU OPP > `787.2 MHz` (`1.2–1.4 GHz`):** `# CONFIG_QCOM_CPR` dan `# CONFIG_ARM_QCOM_CPUFREQ_NVMEM` mati, serta scaling tegangan `pm8226_s2` belum dihubungkan. Menaikkan frekuensi tanpa CPR/scaling tegangan tidak aman.
-- **Audio (`WCD9306`), Video (`venus`), BMS Fuel Gauge (`capacity` %):** Memerlukan kompilasi kernel custom / porting driver (`CONFIG_SND_SOC_QCOM` & `CONFIG_VIDEO_QCOM_VENUS` mati; driver `qpnp-bms` belum ada di mainline).
-- **Modem / SIM (`&modem`):** Firmware bertanda tangan `modem.*`/`mba.*` tidak tersedia di `/system/etc/firmware/`.
-- **Bluetooth (`hci0`) & MicroSD (`sdhc_2`):** Interface siap; pairing (`bluez`) dan kartu MicroSD fisik belum diuji.
+Pada kernel prebuilt lama, GPU, CPU OPP > `787.2 MHz`, audio, Venus, dan kamera tidak aktif. **Mulai `v1.1`–`v1.2-prod` (kernel source `6.16.12` + patch `0001`–`0012`)**, hampir seluruhnya **sudah selesai dan terverifikasi live**:
+- **CPU OPP `300–1401.6 MHz`** — **DONE** (`0001-spmi-regulator-s2-range1-fix.patch`).
+- **Bypass charging (`charge_behaviour`) & VADC** — **DONE** (`0002`, `0003`).
+- **Venus 1.3.2 HW Video Codec (`H.264`/`VP8`)** — **DONE** (`0004`, `0005`, `0007`).
+- **Idle `mdss` & `venus0` GenPD** — **DONE** (`0006`; seluruh 9/9 domain GenPD `off-0` di idle).
+- **Kamera Depan `OV5695` (5 MP, 1-lane) & Belakang `OV13850` (13 MP, 4-lane)** — **DONE** (`0008`, `0009`, `0011`, `linux,cma` `96 MiB`).
+- **Audio `WCD9306` + `SLIMbus NGD PIO` + `QDSP6`** — **DONE** (`0010`, `pcmC0D0p` speaker/`HPHL`/`HPHR` + `pcmC0D1c` mic `ADC1/2/3`).
+- **Headless Adreno A305B GPU (`/dev/dri/renderD128` + `card0`)** — **DONE** (`0012`, `a330_{pm4,pfp}.fw`, `24m VRAM`, `oxili_cx` kembali `off-0`).
+- **Tailscale `XT_MARK` & Native `nftables`** — **DONE** (`Health: []`).
 
-## 4. Checklist Publikasi GitHub / XDA
+**Yang masih opsional / belum diuji:**
+- **Integrasi audio userspace (PipeWire / WirePlumber / ALSA UCM2)** dan uji dengar fisik jack 3.5 mm (speaker fisik pada unit pengembang kemungkinan rusak).
+- **BMS Fuel Gauge terpadu (`capacity` %)** di `smbb-bif` (data `vbat_sns`/`vph_pwr`/suhu sudah tersedia lewat IIO VADC).
+- **Pipeline kamera userspace** (`libcamera`/debayer/AE/AWB otomatis).
+- **Modem / SIM (`&modem`):** Firmware bertanda tangan `modem.*`/`mba.*` tidak tersedia di arsip Android 6.
+- **MicroSD (`sdhc_2`)** & **pairing Bluetooth (`bluez`)**: node siap, belum diuji fisik.
+- **Panel LCD & touchscreen (`dsi`)**: sengaja nonaktif untuk mode headless.
 
-- [ ] **Jangan commit** firmware proprietary (`firmware/signed_wcnss/*`, `WCNSS_*`), maupun kredensial Wi-Fi (`/etc/wifi.conf`).
-- [ ] Sertakan skrip `scripts/extract-wcnss-firmware.sh` untuk mengambil firmware *signed* dari `/system/etc/firmware/` perangkat pengguna.
-- [ ] Pisahkan `device-asus-zb501kl` (`APKBUILD`, `deviceinfo` dengan `ramdisk_offset="0x02000000"`, `modules-initfs`, `kernel-cmdline.conf`) dan patch DTS.
-- [ ] Tambahkan `LICENSE` (`BSD-3-Clause` untuk DTS, `MIT`/`GPL-2.0` untuk skrip).
+## 4. Ringkasan Pencapaian Multimedia & Power (`v1.2-prod`)
+
+Detail teknis & perintah penggunaan telah dipisah ke dokumen masing-masing agar tidak menumpuk di satu file:
+- Katalog patch kernel lengkap (`0001`–`0012`): [kernel/patches/README.md](../kernel/patches/README.md)
+- Panduan pakai GPU, Venus, kamera & audio: [06_multimedia_gpu_audio_dan_kamera.md](06_multimedia_gpu_audio_dan_kamera.md)
+- Daftar firmware & partisi aman: [07_firmware_dan_partisi.md](07_firmware_dan_partisi.md)
+- Detail `reserved-memory` & `linux,cma`: [dts/README.md](../dts/README.md)
+
+## 5. Checklist Publikasi GitHub / XDA
+
+- [x] **Jangan commit** firmware proprietary (`*.fw`, `*.mdt`, `*.b0*`, `WCNSS_*`), maupun kredensial Wi-Fi (`wifi.conf`) — dijaga otomatis oleh `CI-Sync dev to main`.
+- [x] Sertakan skrip `scripts/extract-wcnss-firmware.sh` dan dokumentasi ekstraksi firmware lengkap (`07_firmware_dan_partisi.md`).
+- [x] Dokumentasi terstruktur per direktori (`docs/`, `kernel/patches/`, `dts/`, `scripts/`, `twrp/`).
+- [x] Lisensi (`BSD-3-Clause` untuk DTS, `MIT` untuk skrip/overlay/dokumen).
+- [x] Build otomatis GitHub Actions (`dev` & `main`) + Smart TWRP Flashable ZIP (`STAGE_UPDATE` + `BOOT_GUARD`).

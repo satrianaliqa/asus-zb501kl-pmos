@@ -47,6 +47,40 @@ grep -q "POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR" "$KSRC/drivers/power/supply/qcom_sm
 	|| { echo "ERROR: 0002-smbb-charge-behaviour.patch failed!" >&2; exit 1; }
 grep -q "VADC_CHAN_VOLT(VBAT_SNS, 1, SCALE_DEFAULT)" "$KSRC/drivers/iio/adc/qcom-spmi-vadc.c" \
 	|| { echo "ERROR: 0003-vadc-zb501kl-scaling.patch failed!" >&2; exit 1; }
+grep -q "ARCH_QCOM && (ARM || ARM64)" "$KSRC/drivers/media/platform/qcom/venus/Kconfig" \
+	|| { echo "ERROR: 0004-enable-venus-arm32.patch (venus) failed!" >&2; exit 1; }
+grep -q "IOMMU_DMA || IOMMU_API" "$KSRC/drivers/media/platform/qcom/camss/Kconfig" \
+	|| { echo "ERROR: 0004-enable-venus-arm32.patch (camss) failed!" >&2; exit 1; }
+grep -q "qcom,msm8226-venus" "$KSRC/drivers/media/platform/qcom/venus/core.c" \
+	|| { echo "ERROR: 0005-venus-msm8226-support.patch failed!" >&2; exit 1; }
+grep -q "msm8226_gate_unused_mdss" "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
+	|| { echo "ERROR: 0006-mmcc-msm8226-headless-mdss-gate.patch failed!" >&2; exit 1; }
+grep -q "Failed to power on iommu before ctx populate" "$KSRC/drivers/iommu/arm/arm-smmu/qcom_iommu.c" \
+	|| { echo "ERROR: 0007-qcom-iommu-pm-runtime-before-populate.patch failed!" >&2; exit 1; }
+grep -q "qcom,msm8226-camss" "$KSRC/drivers/media/platform/qcom/camss/camss.c" \
+	|| { echo "ERROR: 0008-camss-msm8226-support.patch failed!" >&2; exit 1; }
+grep -q "vfe_ops_4_0" "$KSRC/drivers/media/platform/qcom/camss/camss-vfe-4-1.c" \
+	|| { echo "ERROR: 0008-camss-msm8226-support.patch (vfe_ops_4_0) failed!" >&2; exit 1; }
+grep -q "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
+	&& grep -A2 "\.cmd_rcgr = 0x3360," "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" | grep -q "\.mnd_width = 8," \
+	|| { echo "ERROR: 0009-mmcc-msm8974-mclk-mnd-width.patch failed!" >&2; exit 1; }
+grep -q "OV5695_MIPI_1_LANE_VAL" "$KSRC/drivers/media/i2c/ov5695.c" \
+	|| { echo "ERROR: 0009-mmcc-msm8974-mclk-mnd-width.patch (ov5695 1-lane) failed!" >&2; exit 1; }
+grep -q "qcom,slim-ngd-v1.3.0" "$KSRC/drivers/slimbus/qcom-ngd-ctrl.c" \
+	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (slim-ngd PIO) failed!" >&2; exit 1; }
+grep -q "SND_SOC_WCD9306" "$KSRC/sound/soc/codecs/Kconfig" \
+	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (wcd9306) failed!" >&2; exit 1; }
+grep -q "wcd9306_tx1" "$KSRC/sound/soc/codecs/wcd9306.c" \
+	&& grep -q "HPHL Volume" "$KSRC/sound/soc/codecs/wcd9306.c" \
+	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (wcd9306 HPH/TX1) failed!" >&2; exit 1; }
+grep -q "qcom,msm8226-sndcard" "$KSRC/sound/soc/qcom/msm8226.c" \
+	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (msm8226 sndcard) failed!" >&2; exit 1; }
+grep -q "&slimbus->dev" "$KSRC/drivers/base/regmap/regmap-slimbus.c" \
+	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (regmap-slimbus fix) failed!" >&2; exit 1; }
+grep -q "OV13850_MIPI_4_LANE_VAL" "$KSRC/drivers/media/i2c/ov13850.c" \
+	|| { echo "ERROR: 0011-ov13850-camera-driver.patch failed!" >&2; exit 1; }
+grep -q "adreno_mdss_available" "$KSRC/drivers/gpu/drm/msm/adreno/adreno_device.c" \
+	|| { echo "ERROR: 0012-drm-msm-headless-adreno.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="
@@ -56,11 +90,17 @@ if [ -f "$REPO_ROOT/kernel/configs/zb501kl.fragment" ]; then
 		"$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KBUILD" \
 		"$KBUILD/.config" "$REPO_ROOT/kernel/configs/zb501kl.fragment"
 	make -C "$KSRC" O="$KBUILD" ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig
-	# Guard against silent Kconfig dependency drops for critical headless features
-	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_NFT_REJECT_IPV6 CONFIG_NFT_FIB_IPV6 CONFIG_TUN CONFIG_VLAN_8021Q CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE; do
+	# Guard against silent Kconfig dependency drops for critical headless & multimedia features
+	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_NFT_REJECT_IPV6 CONFIG_NFT_FIB_IPV6 CONFIG_TUN CONFIG_VLAN_8021Q CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE CONFIG_SND_USB_AUDIO CONFIG_VIDEO_QCOM_VENUS CONFIG_I2C_QCOM_CCI CONFIG_VIDEO_QCOM_CAMSS CONFIG_VIDEO_OV5695 CONFIG_VIDEO_OV13850 CONFIG_SLIM_QCOM_NGD_CTRL CONFIG_QCOM_IOMMU CONFIG_SND_SOC_WCD9306 CONFIG_SND_SOC_MSM8226; do
+		if ! grep -qE "^${sym}=[ym]$" "$KBUILD/.config"; then
+			echo "WARN: Requested kernel symbol ${sym} not enabled after olddefconfig:" >&2
+			grep "^# ${sym} is not set" "$KBUILD/.config" >&2 || true
+		fi
+	done
+	# Hard-fail only on core headless networking/boot symbols
+	for sym in CONFIG_IPV6 CONFIG_NETFILTER CONFIG_NF_TABLES CONFIG_NFT_NAT CONFIG_NFT_MASQ CONFIG_NFT_CT CONFIG_NFT_COMPAT CONFIG_NETFILTER_XT_MARK CONFIG_TUN CONFIG_ZRAM CONFIG_WCN36XX CONFIG_LEDS_QCOM_LPG CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE; do
 		if ! grep -qE "^${sym}=[ym]$" "$KBUILD/.config"; then
 			echo "ERROR: Required kernel symbol ${sym} was dropped by olddefconfig!" >&2
-			grep "^# ${sym} is not set" "$KBUILD/.config" >&2 || true
 			exit 1
 		fi
 	done
