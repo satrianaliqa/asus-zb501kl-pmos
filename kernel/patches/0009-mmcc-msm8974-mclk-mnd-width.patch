@@ -6,8 +6,12 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
    24 MHz. Verified M/N/D registers (0x3368/0x336c/0x3370) latch on MSM8928.
 2. OV5695:
    - Bump post-reset settle delay from 1 ms to 5 ms (matches stock eeprom@6c).
-   - Parse DT MIPI CSI-2 num_data_lanes and program 0x3016 = 0x12 when wired
-     as 1-lane (as on ASUS ZB501KL, stock csi-lane-mask = <0x03>).
+   - Parse DT MIPI CSI-2 num_data_lanes; when wired as 1-lane (as on ASUS
+     ZB501KL, stock csi-lane-mask = <0x03>), force SW standby, program
+     0x3016 = 0x12 (1-lane MIPI), 0x3106 = 0x19 (1.0x SCLK ratio so width
+     is not halved to 0.5x), and double HTS (0x380c/0x380d: 0x05c8 for
+     1296/2592, 0x0540 for 640/1280/1920) so 720p/1080p/5MP do not
+     overflow the 1-lane TX FIFO at H/2.
 
 --- a/drivers/clk/qcom/mmcc-msm8974.c
 +++ b/drivers/clk/qcom/mmcc-msm8974.c
@@ -59,16 +63,21 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  #include <media/v4l2-subdev.h>
  
  #ifndef V4L2_CID_DIGITAL_GAIN
-@@ -31,6 +33,8 @@
+@@ -31,6 +33,13 @@
  #define OV5695_REG_CHIP_ID		0x300a
  
  #define OV5695_REG_CTRL_MODE		0x0100
 +#define OV5695_REG_MIPI_LANE_CTRL	0x3016
 +#define OV5695_MIPI_1_LANE_VAL		0x12
++#define OV5695_REG_SRB_CTRL		0x3106
++#define OV5695_SRB_1_LANE_VAL		0x19
++#define OV5695_REG_HTS			0x380c
++#define OV5695_HTS_1_LANE_672		0x0540
++#define OV5695_HTS_1_LANE_740		0x05c8
  #define OV5695_MODE_SW_STANDBY		0x0
  #define OV5695_MODE_STREAMING		BIT(0)
  
-@@ -96,6 +100,7 @@
+@@ -96,6 +105,7 @@
  	struct i2c_client	*client;
  	struct clk		*xvclk;
  	struct gpio_desc	*reset_gpio;
@@ -76,13 +85,28 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  	struct regulator_bulk_data supplies[OV5695_NUM_SUPPLIES];
  
  	struct v4l2_subdev	subdev;
-@@ -912,6 +917,13 @@
+@@ -912,6 +922,28 @@
  	if (ret)
  		return ret;
  
 +	if (ov5695->num_data_lanes == 1) {
++		u32 hts = (ov5695->cur_mode->width == 1296 ||
++			   ov5695->cur_mode->width == 2592) ?
++			   OV5695_HTS_1_LANE_740 : OV5695_HTS_1_LANE_672;
++
++		/* 1296x972_regs enables streaming inside its array */
++		ov5695_write_reg(ov5695->client, OV5695_REG_CTRL_MODE,
++				 OV5695_REG_VALUE_08BIT, OV5695_MODE_SW_STANDBY);
 +		ret = ov5695_write_reg(ov5695->client, OV5695_REG_MIPI_LANE_CTRL,
 +				       OV5695_REG_VALUE_08BIT, OV5695_MIPI_1_LANE_VAL);
++		if (ret)
++			return ret;
++		ret = ov5695_write_reg(ov5695->client, OV5695_REG_SRB_CTRL,
++				       OV5695_REG_VALUE_08BIT, OV5695_SRB_1_LANE_VAL);
++		if (ret)
++			return ret;
++		ret = ov5695_write_reg(ov5695->client, OV5695_REG_HTS,
++				       OV5695_REG_VALUE_16BIT, hts);
 +		if (ret)
 +			return ret;
 +	}
@@ -90,7 +114,7 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  	/* In case these controls are set before streaming */
  	ret = __v4l2_ctrl_handler_setup(&ov5695->ctrl_handler);
  	if (ret)
-@@ -985,7 +997,7 @@
+@@ -985,7 +1017,7 @@
  
  	gpiod_set_value_cansleep(ov5695->reset_gpio, 0);
  
@@ -99,7 +123,7 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  
  	return 0;
  
-@@ -1263,6 +1275,24 @@
+@@ -1263,6 +1295,24 @@
  
  	ov5695->client = client;
  	ov5695->cur_mode = &supported_modes[0];

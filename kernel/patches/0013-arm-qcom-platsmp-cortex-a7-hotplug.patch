@@ -1,92 +1,51 @@
 From: satrianaliqa <satrianaliqa0805@gmail.com>
-Subject: [PATCH] ARM: qcom: platsmp: fix secondary CPU hotplug re-online on Cortex-A7 (MSM8226/MSM8928)
+Subject: [PATCH] ARM: qcom: platsmp: fix secondary CPU hotplug re-online via WFI wakeup
 
-qcom_cpu_die() only executed a single wfi() without resetting the core or
-clearing cold_boot_done, so offlined secondary CPUs (cpu1-cpu3) failed to
-come back online (-EIO / "CPUx: failed to come online").
+On MSM8226/MSM8928, qcom_cpu_die() executed a single wfi() without a
+wakeup handshake, and resetting BHS/CORE_RST in cpu_kill() still hung on
+re-online (CPUx: failed to come online) because TZ has no warm-boot entry
+registered for secondary cores.
 
-Flush L1 caches and drop CR_C before looping in wfi() inside qcom_cpu_die(),
-and add cortex_a7_cpu_kill() to assert CORE_RST|COREPOR_RST|CLAMP, disable
-BHS, and clear cold_boot_done so subsequent online events cleanly re-run
-cortex_a7_release_secondary().
+Wait on a per-CPU qcom_cpu_wake flag in wfi() inside qcom_cpu_die(), set
+it with smp_wmb() + dsb_sev() + wakeup IPI in qcom_boot_secondary(), and
+return cleanly into arch_cpu_idle_dead()'s built-in secondary_start_kernel()
+resuscitation path.
 
 --- a/arch/arm/mach-qcom/platsmp.c
 +++ b/arch/arm/mach-qcom/platsmp.c
-@@ -16,6 +16,8 @@
- #include <linux/io.h>
- #include <linux/firmware/qcom/qcom_scm.h>
- 
-+#include <asm/cacheflush.h>
-+#include <asm/cp15.h>
- #include <asm/smp_plat.h>
- 
- 
-@@ -45,9 +47,49 @@
+@@ -45,9 +45,21 @@
  extern void secondary_startup_arm(void);
  
  #ifdef CONFIG_HOTPLUG_CPU
-+static DEFINE_PER_CPU(int, cold_boot_done);
++static DEFINE_PER_CPU(int, qcom_cpu_wake);
 +
  static void qcom_cpu_die(unsigned int cpu)
  {
 -	wfi();
-+	/* Flush L1 caches to PoU and sit in wfi() until cpu_kill() resets the core. */
-+	flush_cache_louis();
-+	set_cr(get_cr() & ~CR_C);
-+	isb();
-+	for (;;)
++	/*
++	 * MSM8226/MSM8928 TZ only guarantees cold-boot entry once per boot
++	 * (resetting BHS/CORE_RST in cpu_kill() hangs on re-online). Park in
++	 * WFI until qcom_boot_secondary() signals qcom_cpu_wake + SEV/IPI,
++	 * then return to arch_cpu_idle_dead()'s secondary_start_kernel() path.
++	 */
++	while (!READ_ONCE(per_cpu(qcom_cpu_wake, cpu)))
 +		wfi();
-+}
 +
-+static int cortex_a7_cpu_kill(unsigned int cpu)
-+{
-+	struct device_node *cpu_node, *acc_node;
-+	void __iomem *reg;
-+
-+	/* Wait briefly so the dying CPU finishes entering wfi(). */
-+	udelay(200);
-+
-+	cpu_node = of_get_cpu_node(cpu, NULL);
-+	if (!cpu_node)
-+		return 0;
-+
-+	acc_node = of_parse_phandle(cpu_node, "qcom,acc", 0);
-+	of_node_put(cpu_node);
-+	if (!acc_node)
-+		return 0;
-+
-+	reg = of_iomap(acc_node, 0);
-+	of_node_put(acc_node);
-+	if (!reg)
-+		return 0;
-+
-+	/* Assert core reset and clamps, then disable BHS so cold boot works on re-online. */
-+	writel(CORE_RST | COREPOR_RST | CLAMP | CORE_MEM_CLAMP,
-+	       reg + APCS_CPU_PWR_CTL);
-+	writel(0, reg + APC_PWR_GATE_CTL);
-+	mb();
-+	iounmap(reg);
-+
-+	per_cpu(cold_boot_done, cpu) = false;
-+	return 1;
++	WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 0);
++	smp_wmb();
  }
  #endif
  
-@@ -311,7 +353,9 @@
- 	return ret;
- }
+@@ -323,6 +335,12 @@
+ 			per_cpu(cold_boot_done, cpu) = true;
+ 	}
  
-+#ifndef CONFIG_HOTPLUG_CPU
- static DEFINE_PER_CPU(int, cold_boot_done);
++#ifdef CONFIG_HOTPLUG_CPU
++	WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 1);
++	smp_wmb();
++	dsb_sev();
 +#endif
- 
- static int qcom_boot_secondary(unsigned int cpu, int (*func)(unsigned int))
- {
-@@ -381,6 +425,7 @@
- 	.smp_boot_secondary	= cortex_a7_boot_secondary,
- #ifdef CONFIG_HOTPLUG_CPU
- 	.cpu_die		= qcom_cpu_die,
-+	.cpu_kill		= cortex_a7_cpu_kill,
- #endif
- };
- CPU_METHOD_OF_DECLARE(qcom_smp_msm8226, "qcom,msm8226-smp", &qcom_smp_cortex_a7_ops);
++
+ 	/*
+ 	 * Send the secondary CPU a soft interrupt, thereby causing
+ 	 * the boot monitor to read the system wide flags register,
