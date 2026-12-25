@@ -84,6 +84,8 @@ grep -q "adreno_mdss_available" "$KSRC/drivers/gpu/drm/msm/adreno/adreno_device.
 	|| { echo "ERROR: 0012-drm-msm-headless-adreno.patch failed!" >&2; exit 1; }
 grep -q "qcom_cpu_wake" "$KSRC/arch/arm/mach-qcom/platsmp.c" \
 	|| { echo "ERROR: 0013-arm-qcom-platsmp-cortex-a7-hotplug.patch failed!" >&2; exit 1; }
+grep -q "qcom,pm8226-flash-led" "$KSRC/drivers/leds/leds-pm8226-flash.c" \
+	|| { echo "ERROR: 0014-leds-pm8226-flash.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="

@@ -445,6 +445,15 @@
 	status = "okay";
 };
 
+&pm8226_1 {
+	pm8226_flash: led-controller@d300 {
+		compatible = "qcom,pm8226-flash-led";
+		reg = <0xd300 0x100>;
+		qcom,smbb = <&smbb>;
+		status = "okay";
+	};
+};
+
 &pm8226_lpg {
 	pinctrl-0 = <&led_mpp4_default>, <&led_mpp6_default>;
 	pinctrl-names = "default";
