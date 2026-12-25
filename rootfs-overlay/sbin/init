@@ -265,14 +265,15 @@ WEOF
 				sleep 0.5; a=$((a + 1))
 			done
 			if [ -e /proc/asound/card0 ] && command -v amixer >/dev/null 2>&1; then
+				# Exact factory ZB501KL speaker route (verified from stock system.img tc 8 / mixer_paths.xml)
 				amixer -c 0 -q cset name="SLIMBUS_0_RX Audio Mixer MultiMedia1" 1 2>/dev/null || true
 				amixer -c 0 -q cset name="SLIM_0_RX Channels" One 2>/dev/null || true
-				amixer -c 0 -q cset name="SLIM RX4 MUX" AIF1_PB 2>/dev/null || true
-				amixer -c 0 -q cset name="RX4 MIX1 INP1" RX4 2>/dev/null || true
+				amixer -c 0 -q cset name="SLIM RX1 MUX" AIF1_PB 2>/dev/null || true
+				amixer -c 0 -q cset name="RX4 MIX1 INP1" RX1 2>/dev/null || true
 				amixer -c 0 -q cset name="SPK DAC Switch" 1 2>/dev/null || true
 				amixer -c 0 -q cset name="RX4 Digital Volume" 84 2>/dev/null || true
-				amixer -c 0 -q cset name="SPK DRV Volume" 5 2>/dev/null || true
-				log "ALSA speaker defaults configured (card0)"
+				amixer -c 0 -q cset name="SPK DRV Volume" 7 2>/dev/null || true
+				log "ALSA speaker defaults configured (card0: SLIM RX1 -> RX4)"
 			fi
 		fi
 	fi

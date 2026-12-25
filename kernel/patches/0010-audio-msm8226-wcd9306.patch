@@ -4,12 +4,13 @@ Unified zero-fuzz patch adapted from siriani/revive-phone (motorola-falcon):
 - drivers/slimbus/qcom-ngd-ctrl.c: PIO mode (qcom,slim-ngd-v1.3.0) for MSM8226 NGD
 - drivers/soc/qcom/qcom_pd_mapper.c: register avs/audio domain for qcom,msm8226
 - drivers/base/regmap/regmap-slimbus.c: fix &slimbus stack pointer bug in __devm_regmap_init_slimbus()
-- sound/soc/codecs/wcd9306*: WCD9306/WCD9302 (tapan) SLIMbus codec (speaker playback path)
+- sound/soc/codecs/wcd9306*: WCD9306/WCD9302 (tapan) SLIMbus codec (speaker playback path),
+  enabling all 5 stock supplies (vdd-h, vdd-px, vdd-cx, vdd-buck, vdd-buckhelper) and
+  logging slim_stream_prepare/enable errors
 - sound/soc/qcom/qdsp6/q6core.c: log AVCS versions/services for MSM8226 ADSP firmware
 - sound/soc/qcom/qdsp6/q6asm-dai.c: add of_xlate_dai_name to match DAI by frontend ID
 - sound/soc/qcom/msm8226.c: QDSP6 + WCD9306 machine driver (front-ends ordered before back-ends)
 
-diff --git a/drivers/base/regmap/regmap-slimbus.c b/drivers/base/regmap/regmap-slimbus.c
 diff --git a/drivers/base/regmap/regmap-slimbus.c b/drivers/base/regmap/regmap-slimbus.c
 --- a/drivers/base/regmap/regmap-slimbus.c
 +++ b/drivers/base/regmap/regmap-slimbus.c
@@ -22,7 +23,6 @@ diff --git a/drivers/base/regmap/regmap-slimbus.c b/drivers/base/regmap/regmap-s
  				  lock_key, lock_name);
  }
  EXPORT_SYMBOL_GPL(__devm_regmap_init_slimbus);
-diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
 diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
 --- a/drivers/slimbus/qcom-ngd-ctrl.c
 +++ b/drivers/slimbus/qcom-ngd-ctrl.c
@@ -505,7 +505,6 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	return of_qcom_slim_ngd_register(dev, ctrl);
  
 diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
-diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
 --- a/drivers/soc/qcom/qcom_pd_mapper.c
 +++ b/drivers/soc/qcom/qcom_pd_mapper.c
 @@ -360,6 +360,15 @@
@@ -534,7 +533,6 @@ diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper
  	{ .compatible = "qcom,msm8916", .data = NULL, },
  	{ .compatible = "qcom,msm8939", .data = NULL, },
 diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
-diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
 --- a/sound/soc/codecs/Kconfig
 +++ b/sound/soc/codecs/Kconfig
 @@ -2227,6 +2227,16 @@
@@ -554,7 +552,6 @@ diff --git a/sound/soc/codecs/Kconfig b/sound/soc/codecs/Kconfig
  config SND_SOC_WCD9335
  	tristate "WCD9335 Codec"
  	depends on SLIMBUS
-diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
 diff --git a/sound/soc/codecs/Makefile b/sound/soc/codecs/Makefile
 --- a/sound/soc/codecs/Makefile
 +++ b/sound/soc/codecs/Makefile
@@ -578,7 +575,7 @@ diff --git a/sound/soc/codecs/wcd9306.c b/sound/soc/codecs/wcd9306.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/soc/codecs/wcd9306.c
-@@ -0,0 +1,1721 @@
+@@ -0,0 +1,1726 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Qualcomm WCD9306 (tapan) audio codec, SLIMbus interface.
@@ -673,7 +670,7 @@ new file mode 100644
 +};
 +
 +static const char * const wcd9306_static_supplies[] = {
-+	"vdd-h", "vdd-px", "vdd-cx",
++	"vdd-h", "vdd-px", "vdd-cx", "vdd-buck", "vdd-buckhelper",
 +};
 +
 +struct wcd9306_slim_ch {
@@ -1772,10 +1769,15 @@ new file mode 100644
 +	switch (cmd) {
 +	case SNDRV_PCM_TRIGGER_START:
 +	case SNDRV_PCM_TRIGGER_RESUME:
-+	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
-+		slim_stream_prepare(dai_data->sruntime, &dai_data->sconfig);
-+		slim_stream_enable(dai_data->sruntime);
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE: {
++		int ret = slim_stream_prepare(dai_data->sruntime, &dai_data->sconfig);
++		if (ret)
++			dev_err(wcd->dev, "slim_stream_prepare failed: %d\n", ret);
++		ret = slim_stream_enable(dai_data->sruntime);
++		if (ret)
++			dev_err(wcd->dev, "slim_stream_enable failed: %d\n", ret);
 +		break;
++	}
 +	case SNDRV_PCM_TRIGGER_STOP:
 +	case SNDRV_PCM_TRIGGER_SUSPEND:
 +	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
@@ -3327,7 +3329,6 @@ new file mode 100644
 +	[TAPAN_A_CDC_MBHC_SPARE] = 1,
 +};
 diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
-diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
 --- a/sound/soc/qcom/Kconfig
 +++ b/sound/soc/qcom/Kconfig
 @@ -156,6 +156,17 @@
@@ -3348,7 +3349,6 @@ diff --git a/sound/soc/qcom/Kconfig b/sound/soc/qcom/Kconfig
  config SND_SOC_MSM8996
  	tristate "SoC Machine driver for MSM8996 and APQ8096 boards"
  	depends on QCOM_APR
-diff --git a/sound/soc/qcom/Makefile b/sound/soc/qcom/Makefile
 diff --git a/sound/soc/qcom/Makefile b/sound/soc/qcom/Makefile
 --- a/sound/soc/qcom/Makefile
 +++ b/sound/soc/qcom/Makefile
@@ -3736,7 +3736,6 @@ new file mode 100644
 +MODULE_DESCRIPTION("Placa de som do MSM8226 (QDSP6 + WCD9306 no SLIMbus)");
 +MODULE_LICENSE("GPL");
 diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
-diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
 --- a/sound/soc/qcom/qdsp6/q6asm-dai.c
 +++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
 @@ -1201,7 +1201,33 @@
@@ -3773,7 +3772,6 @@ diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
  	.name			= DRV_NAME,
  	.open			= q6asm_dai_open,
  	.hw_params		= q6asm_dai_hw_params,
-diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
 diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
 --- a/sound/soc/qcom/qdsp6/q6core.c
 +++ b/sound/soc/qcom/qdsp6/q6core.c
