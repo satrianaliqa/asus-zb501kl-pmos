@@ -1,11 +1,12 @@
-Subject: [PATCH] media: i2c: add OV13850 13 MP sensor driver for mainline 6.16
+Subject: [PATCH] media: i2c: add OV13850 13 MP sensor driver for mainline 6.16 (2/4-lane DT)
 
 Adapted from Rockchip Linux 6.1 drivers/media/i2c/ov13850.c:
 - Drop rockchip module props/ioctls and rk-camera-module.h
 - Update V4L2 subdev APIs to Linux 6.16 (single-arg probe, state_get_format, devm_gpiod_get_optional)
 - Apply per-device global_regs (R1A/R2A) in __ov13850_start_stream() so CAMSS works without s_power()
+- Parse DT MIPI CSI-2 data-lanes (2 or 4 lanes) and program 0x3012 (0x21 / 0x41) + dynamic pixel rate
 - Match stock eeprom@13 reset settle delay (5 ms low + 10 ms after release)
-- Expose 2112x1568 and 4224x3136 SBGGR10_1X10 (2-lane CSI-2, 24 MHz XVCLK)
+- Expose 2112x1568 and 4224x3136 SBGGR10_1X10 (24 MHz XVCLK)
 
 diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
 --- a/drivers/media/i2c/Kconfig
@@ -41,7 +42,7 @@ diff --git a/drivers/media/i2c/ov13850.c b/drivers/media/i2c/ov13850.c
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/i2c/ov13850.c
-@@ -0,0 +1,1387 @@
+@@ -0,0 +1,1428 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * OmniVision OV13850 13 MP CMOS image sensor driver (2-lane CSI-2, 24 MHz XVCLK)
@@ -65,6 +66,7 @@ new file mode 100644
 +#include <media/media-entity.h>
 +#include <media/v4l2-async.h>
 +#include <media/v4l2-ctrls.h>
++#include <media/v4l2-fwnode.h>
 +#include <media/v4l2-subdev.h>
 +
 +#define OV13850_LINK_FREQ_300MHZ	300000000
@@ -106,7 +108,12 @@ new file mode 100644
 +#define OV13850_REG_VALUE_16BIT		2
 +#define OV13850_REG_VALUE_24BIT		3
 +
++#define OV13850_REG_MIPI_LANE_CTRL	0x3012
++#define OV13850_MIPI_2_LANE_VAL		0x21
++#define OV13850_MIPI_4_LANE_VAL		0x41
++
 +#define OV13850_LANES			2
++#define OV13850_BITS_PER_SAMPLE		10
 +
 +#define OV13850_CHIP_REVISION_REG	0x302a
 +#define OV13850_R1A			0xb1
@@ -155,6 +162,7 @@ new file mode 100644
 +	struct v4l2_ctrl	*test_pattern;
 +	struct mutex		mutex;
 +	bool			streaming;
++	u32			num_data_lanes;
 +	const struct regval	*global_regs;
 +	const struct ov13850_mode *cur_mode;
 +};
@@ -907,7 +915,9 @@ new file mode 100644
 +				   struct v4l2_mbus_config *config)
 +{
 +	config->type = V4L2_MBUS_CSI2_DPHY;
-+	config->bus.mipi_csi2.num_data_lanes = OV13850_LANES;
++	struct ov13850 *ov13850 = to_ov13850(sd);
++
++	config->bus.mipi_csi2.num_data_lanes = ov13850->num_data_lanes;
 +
 +	return 0;
 +}
@@ -935,6 +945,15 @@ new file mode 100644
 +	ret = ov13850_write_array(ov13850->client, ov13850->global_regs);
 +	if (ret)
 +		return ret;
++
++	if (ov13850->num_data_lanes == 4) {
++		ret = ov13850_write_reg(ov13850->client,
++					OV13850_REG_MIPI_LANE_CTRL,
++					OV13850_REG_VALUE_08BIT,
++					OV13850_MIPI_4_LANE_VAL);
++		if (ret)
++			return ret;
++	}
 +
 +	ret = ov13850_write_array(ov13850->client, ov13850->cur_mode->reg_list);
 +	if (ret)
@@ -1206,8 +1225,12 @@ new file mode 100644
 +	if (ctrl)
 +		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 +
-+	v4l2_ctrl_new_std(handler, NULL, V4L2_CID_PIXEL_RATE,
-+			  0, OV13850_PIXEL_RATE, 1, OV13850_PIXEL_RATE);
++	{
++		s64 pixel_rate = (s64)OV13850_LINK_FREQ_300MHZ * 2 *
++				 ov13850->num_data_lanes / OV13850_BITS_PER_SAMPLE;
++		v4l2_ctrl_new_std(handler, NULL, V4L2_CID_PIXEL_RATE,
++				  0, pixel_rate, 1, pixel_rate);
++	}
 +
 +	h_blank = mode->hts_def - mode->width;
 +	ov13850->hblank = v4l2_ctrl_new_std(handler, NULL, V4L2_CID_HBLANK,
@@ -1284,7 +1307,7 @@ new file mode 100644
 +	else
 +		ov13850->global_regs = ov13850_global_regs_r1a;
 +
-+	dev_info(dev, "Detected OV%06x sensor, revision 0x%x\n", CHIP_ID, id);
++	dev_info(dev, "Detected OV%06x sensor, revision 0x%x, %u-lane CSI-2\n", CHIP_ID, id, ov13850->num_data_lanes);
 +
 +	return 0;
 +}
@@ -1314,6 +1337,25 @@ new file mode 100644
 +
 +	ov13850->client = client;
 +	ov13850->cur_mode = &supported_modes[0];
++	ov13850->num_data_lanes = OV13850_LANES;
++
++	{
++		struct fwnode_handle *ep;
++		struct v4l2_fwnode_endpoint vep = {
++			.bus_type = V4L2_MBUS_CSI2_DPHY,
++		};
++
++		ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(dev), 0, 0,
++						     FWNODE_GRAPH_ENDPOINT_NEXT);
++		if (ep) {
++			if (!v4l2_fwnode_endpoint_parse(ep, &vep) &&
++			    (vep.bus.mipi_csi2.num_data_lanes == 2 ||
++			     vep.bus.mipi_csi2.num_data_lanes == 4))
++				ov13850->num_data_lanes =
++					vep.bus.mipi_csi2.num_data_lanes;
++			fwnode_handle_put(ep);
++		}
++	}
 +
 +	ov13850->xvclk = devm_clk_get(dev, "xvclk");
 +	if (IS_ERR(ov13850->xvclk)) {

@@ -229,14 +229,53 @@ WEOF
 	fi
 	log "BT hci: $(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ')"
 	# Start ADSP remoteproc if signed firmware is present and still offline
+	ADSP_UP=0
 	for r in /sys/class/remoteproc/remoteproc*; do
 		[ -d "$r" ] || continue
-		if [ "$(cat "$r/name" 2>/dev/null)" = "adsp" ] && [ "$(cat "$r/state" 2>/dev/null)" = "offline" ]; then
-			if [ -f /lib/firmware/qcom/msm8926/zb501kl/adsp.mdt ]; then
+		if [ "$(cat "$r/name" 2>/dev/null)" = "adsp" ]; then
+			if [ "$(cat "$r/state" 2>/dev/null)" = "offline" ] && [ -f /lib/firmware/qcom/msm8926/zb501kl/adsp.mdt ]; then
 				echo start > "$r/state" 2>>"$LOG" && log "ADSP ($(basename "$r")) started" || log "ADSP start WARN"
 			fi
+			k=0
+			while [ $k -lt 20 ]; do
+				if [ "$(cat "$r/state" 2>/dev/null)" = "running" ]; then
+					ADSP_UP=1
+					break
+				fi
+				sleep 0.5; k=$((k + 1))
+			done
 		fi
 	done
+
+	# Auto-load multimedia stack (Cameras, Venus HW codec, WCD9306/QDSP6 audio)
+	# Idle GenPDs (camss_vfe, venus0, mdss) remain off-0 until actively used.
+	if command -v modprobe >/dev/null 2>&1; then
+		modprobe -a i2c_qcom_cci ov5695 ov13850 qcom_camss 2>>"$LOG" \
+			&& log "Cameras loaded (OV5695/OV13850/CAMSS)" || log "Cameras load WARN"
+		if [ -f /lib/firmware/qcom/msm8926/zb501kl/venus.mdt ]; then
+			modprobe venus_core 2>>"$LOG" && sleep 0.5 && modprobe -a venus_dec venus_enc 2>>"$LOG" \
+				&& log "Venus HW codec loaded" || log "Venus load WARN"
+		fi
+		if [ "$ADSP_UP" = "1" ]; then
+			modprobe -a slimbus slim_qcom_ngd_ctrl snd_soc_wcd9306 apr q6core q6afe q6afe_dai q6asm q6asm_dai q6adm q6routing snd_soc_msm8226 2>>"$LOG" \
+				&& log "Audio stack loaded (SLIMbus/WCD9306/QDSP6)" || log "Audio load WARN"
+			a=0
+			while [ $a -lt 10 ]; do
+				[ -e /proc/asound/card0 ] && break
+				sleep 0.5; a=$((a + 1))
+			done
+			if [ -e /proc/asound/card0 ] && command -v amixer >/dev/null 2>&1; then
+				amixer -c 0 -q cset name="SLIMBUS_0_RX Audio Mixer MultiMedia1" 1 2>/dev/null || true
+				amixer -c 0 -q cset name="SLIM_0_RX Channels" One 2>/dev/null || true
+				amixer -c 0 -q cset name="SLIM RX4 MUX" AIF1_PB 2>/dev/null || true
+				amixer -c 0 -q cset name="RX4 MIX1 INP1" RX4 2>/dev/null || true
+				amixer -c 0 -q cset name="SPK DAC Switch" 1 2>/dev/null || true
+				amixer -c 0 -q cset name="RX4 Digital Volume" 84 2>/dev/null || true
+				amixer -c 0 -q cset name="SPK DRV Volume" 5 2>/dev/null || true
+				log "ALSA speaker defaults configured (card0)"
+			fi
+		fi
+	fi
 ) &
 
 # 9. Run optional user startup hooks (/etc/local.d/*.start)

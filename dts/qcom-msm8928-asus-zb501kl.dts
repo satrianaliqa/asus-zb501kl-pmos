@@ -186,6 +186,15 @@
 			pmsg-size = <0x40000>;
 			ecc-size = <0>;
 		};
+
+		/* Reusable 96 MiB CMA pool (headroom for 4+ simultaneous 13 MP buffers + Venus) */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0x06000000>;
+			alignment = <0x00400000>;
+			linux,cma-default;
+		};
 	};
 };
 
@@ -212,7 +221,7 @@
 };
 
 &cci_i2c0 {
-	/* Rear camera: OmniVision OV13850 (13 MP, 2-lane CSI2 on CSIPHY0/CSID0; LN0+LN2 data, LN1 clk) */
+	/* Rear camera: OmniVision OV13850 (13 MP, 4-lane CSI2 on CSIPHY0/CSID0; LN0/2/3/4 data, LN1 clk; stock mask=0x1f) */
 	ov13850: camera@10 {
 		compatible = "ovti,ov13850";
 		reg = <0x10>;
@@ -230,7 +239,7 @@
 			ov13850_ep: endpoint {
 				remote-endpoint = <&csiphy0_ep>;
 				clock-lanes = <1>;
-				data-lanes = <0 2>;
+				data-lanes = <0 2 3 4>;
 				link-frequencies = /bits/ 64 <300000000>;
 			};
 		};
@@ -896,13 +905,13 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 
-			/* Rear camera OV13850 on CSIPHY0 / CSID0 (2-lane CSI2: LN0+LN2 data, LN1 clk) */
+			/* Rear camera OV13850 on CSIPHY0 / CSID0 (4-lane CSI2: LN0/2/3/4 data, LN1 clk) */
 			port@0 {
 				reg = <0>;
 				csiphy0_ep: endpoint {
 					bus-type = <4>;
 					clock-lanes = <1>;
-					data-lanes = <0 2>;
+					data-lanes = <0 2 3 4>;
 					remote-endpoint = <&ov13850_ep>;
 				};
 			};

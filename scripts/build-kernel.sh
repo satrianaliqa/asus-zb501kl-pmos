@@ -74,7 +74,7 @@ grep -q "qcom,msm8226-sndcard" "$KSRC/sound/soc/qcom/msm8226.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (msm8226 sndcard) failed!" >&2; exit 1; }
 grep -q "&slimbus->dev" "$KSRC/drivers/base/regmap/regmap-slimbus.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (regmap-slimbus fix) failed!" >&2; exit 1; }
-grep -q "OV13850_REG_CHIP_ID" "$KSRC/drivers/media/i2c/ov13850.c" \
+grep -q "OV13850_MIPI_4_LANE_VAL" "$KSRC/drivers/media/i2c/ov13850.c" \
 	|| { echo "ERROR: 0011-ov13850-camera-driver.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
