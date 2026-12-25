@@ -81,6 +81,8 @@ grep -q "OV13850_MIPI_4_LANE_VAL" "$KSRC/drivers/media/i2c/ov13850.c" \
 	|| { echo "ERROR: 0011-ov13850-camera-driver.patch failed!" >&2; exit 1; }
 grep -q "adreno_mdss_available" "$KSRC/drivers/gpu/drm/msm/adreno/adreno_device.c" \
 	|| { echo "ERROR: 0012-drm-msm-headless-adreno.patch failed!" >&2; exit 1; }
+grep -q "cortex_a7_cpu_kill" "$KSRC/arch/arm/mach-qcom/platsmp.c" \
+	|| { echo "ERROR: 0013-arm-qcom-platsmp-cortex-a7-hotplug.patch failed!" >&2; exit 1; }
 
 # 2. Configure kernel: msm8226_defconfig + zb501kl.fragment
 echo "=== Configuring kernel (msm8226_defconfig + zb501kl.fragment) ==="

@@ -1,0 +1,93 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] media: i2c: temporary dev reg_override param for ov5695 & ov13850
+
+Temporary dev-only diagnostic parameter (reg_override="0x3016=0x12,...")
+to live-sweep OV5695 1-lane & OV13850 4224x3136 timing/MIPI registers
+against test_pattern=1 without rebuilding. Remove once hardcoded fixes
+are verified.
+
+--- a/drivers/media/i2c/ov5695.c
++++ b/drivers/media/i2c/ov5695.c
+@@ -35,6 +35,28 @@
+ #define OV5695_REG_CTRL_MODE		0x0100
+ #define OV5695_REG_MIPI_LANE_CTRL	0x3016
+ #define OV5695_MIPI_1_LANE_VAL		0x12
++
++static char *reg_override = "";
++module_param(reg_override, charp, 0644);
++MODULE_PARM_DESC(reg_override, "Temporary dev reg=val comma list applied before STREAMON");
++
++static void ov5695_apply_reg_override(struct i2c_client *client)
++{
++	char buf[256], *tok, *cur;
++
++	if (!reg_override || !reg_override[0])
++		return;
++	strscpy(buf, reg_override, sizeof(buf));
++	cur = buf;
++	while ((tok = strsep(&cur, ",")) != NULL) {
++		unsigned int reg, val;
++
++		if (sscanf(tok, "%x=%x", &reg, &val) == 2) {
++			ov5695_write_reg(client, reg, OV5695_REG_VALUE_08BIT, val);
++			dev_info(&client->dev, "override 0x%04x = 0x%02x\n", reg, val);
++		}
++	}
++}
+ #define OV5695_MODE_SW_STANDBY		0x0
+ #define OV5695_MODE_STREAMING		BIT(0)
+ 
+@@ -929,6 +951,13 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* Ensure standby before applying any dev register override */
++	if (reg_override && reg_override[0]) {
++		ov5695_write_reg(ov5695->client, OV5695_REG_CTRL_MODE,
++				 OV5695_REG_VALUE_08BIT, OV5695_MODE_SW_STANDBY);
++		ov5695_apply_reg_override(ov5695->client);
++	}
++
+ 	return ov5695_write_reg(ov5695->client, OV5695_REG_CTRL_MODE,
+ 				OV5695_REG_VALUE_08BIT, OV5695_MODE_STREAMING);
+ }
+--- a/drivers/media/i2c/ov13850.c
++++ b/drivers/media/i2c/ov13850.c
+@@ -67,6 +67,28 @@
+ #define OV13850_MIPI_2_LANE_VAL		0x21
+ #define OV13850_MIPI_4_LANE_VAL		0x41
+ 
++static char *reg_override = "";
++module_param(reg_override, charp, 0644);
++MODULE_PARM_DESC(reg_override, "Temporary dev reg=val comma list applied before STREAMON");
++
++static void ov13850_apply_reg_override(struct i2c_client *client)
++{
++	char buf[256], *tok, *cur;
++
++	if (!reg_override || !reg_override[0])
++		return;
++	strscpy(buf, reg_override, sizeof(buf));
++	cur = buf;
++	while ((tok = strsep(&cur, ",")) != NULL) {
++		unsigned int reg, val;
++
++		if (sscanf(tok, "%x=%x", &reg, &val) == 2) {
++			ov13850_write_reg(client, reg, OV13850_REG_VALUE_08BIT, val);
++			dev_info(&client->dev, "override 0x%04x = 0x%02x\n", reg, val);
++		}
++	}
++}
++
+ #define OV13850_LANES			2
+ #define OV13850_BITS_PER_SAMPLE		10
+ 
+@@ -920,6 +942,8 @@
+ 	if (ret)
+ 		return ret;
+ 
++	ov13850_apply_reg_override(ov13850->client);
++
+ 	return ov13850_write_reg(ov13850->client,
+ 				 OV13850_REG_CTRL_MODE,
+ 				 OV13850_REG_VALUE_08BIT,
