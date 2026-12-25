@@ -70,6 +70,9 @@ grep -q "qcom,slim-ngd-v1.3.0" "$KSRC/drivers/slimbus/qcom-ngd-ctrl.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (slim-ngd PIO) failed!" >&2; exit 1; }
 grep -q "SND_SOC_WCD9306" "$KSRC/sound/soc/codecs/Kconfig" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (wcd9306) failed!" >&2; exit 1; }
+grep -q "wcd9306_tx1" "$KSRC/sound/soc/codecs/wcd9306.c" \
+	&& grep -q "HPHL Volume" "$KSRC/sound/soc/codecs/wcd9306.c" \
+	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (wcd9306 HPH/TX1) failed!" >&2; exit 1; }
 grep -q "qcom,msm8226-sndcard" "$KSRC/sound/soc/qcom/msm8226.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (msm8226 sndcard) failed!" >&2; exit 1; }
 grep -q "&slimbus->dev" "$KSRC/drivers/base/regmap/regmap-slimbus.c" \

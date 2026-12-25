@@ -83,13 +83,23 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&spkr_vdd_default>;
 		spkr-vdd-gpios = <&pm8226_gpios 2 GPIO_ACTIVE_HIGH>;
-		audio-routing = "SPK_OUT", "EXT_VDD_SPKR";
+		audio-routing = "SPK_OUT", "EXT_VDD_SPKR",
+				"AMIC1", "MIC BIAS1 External",
+				"AMIC2", "MIC BIAS2 External";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
 
 			cpu {
 				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
 			};
 		};
 
@@ -106,6 +116,22 @@
 
 			codec {
 				sound-dai = <&wcd9306 0>;
+			};
+		};
+
+		slim-tx-dai-link {
+			link-name = "SLIMBUS_0_TX";
+
+			cpu {
+				sound-dai = <&q6afedai SLIMBUS_0_TX>;
+			};
+
+			platform {
+				sound-dai = <&q6routing>;
+			};
+
+			codec {
+				sound-dai = <&wcd9306 1>;
 			};
 		};
 	};
