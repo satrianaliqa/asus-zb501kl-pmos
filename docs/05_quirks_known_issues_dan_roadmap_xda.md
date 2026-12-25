@@ -41,14 +41,21 @@ Dokumen ini mencatat bug yang **sudah berhasil diperbaiki**, peringatan non-fata
 
 Target lanjutan pada branch `dev` (**rilis stabil `v1.1-prod` di `main` / `latest-prod` tetap dibekukan & tidak disentuh**):
 
-1. **[In Progress — Diagnostik HW Selesai] HW Video Encoder/Decoder (`Venus` → `/dev/video*` M2M):**
-   - `0005-venus-msm8226-support.patch` (`qcom,msm8226-venus`, HFI v1, max `160 MHz`, preset register dari `stock_dtb2.dts`) & `CONFIG_QCOM_IOMMU=y` + `0007-qcom-iommu-pm-runtime-before-populate.patch` sudah ter-compile bersih.
-   - `venus.mdt` terverifikasi `0x4ff020` bytes (pas di `venus_region@f500000`, 5 MiB).
-   - **Temuan hardware live (`46ccb4b`):**
-     - `0xfdce0000` (`WRAPPER_HW_VERSION`) merespons **`0x10030002`** (Venus 1.3.2!) & `0xfdce0004` (`WRAPPER_CLOCK_CONFIG`) = `0x1fff0007`.
-     - `0xfdc8c000` (`venus_ns` CB0) **dan** `0xfdc80000` (`VBIF`) sama-sama memicu *bus hang/watchdog reset* meskipun `VENUS0_RESET=0`, `VENUS0_GDSC=ON`, `VCODEC0/AHB/AXI=ON`, `mmss_misc_ahb_clk=ON`, dan `mmss_mmssnoc_bto_ahb_clk=ON`.
-     - `venus_iommu` & `venus` sengaja di-set `status = "disabled"` di DTS agar boot tetap 100% aman. Langkah berikutnya: uji `qcom_scm_restore_sec_cfg(0, 0)` (TZ `TZ.BF.2.2-2.2.0074`, `SB=Y`) secara aman lewat `debugfs` trigger (tanpa auto-probe saat boot) dengan `VCODEC0/AHB/AXI` aktif.
-     - Fallback software sudah siap & terpasang di A007 (`ffmpeg 9.1` + `libx264` + `v4l-utils`).
+1. **[DONE & VERIFIED @ `7aedb26`] HW Video Encoder/Decoder (`Venus 1.3.2` → `/dev/video0`, `/dev/video1`):**
+   - **Akar masalah & fix utama:**
+     - `venus_region` dipindahkan ke **`0x0f000000` (5 MiB)** (`adsp_region` disusutkan ke `0x0dc00000`, `0x1400000` / 20 MiB sesuai akhir `adsp.mdt`) agar berada di dalam jendela PIL TrustZone (`0x08000000..0x0f500000`). Area lama `0x0f500000..0x0f9fffff` tetap di-reserve `no-map`.
+     - `0007-qcom-iommu-pm-runtime-before-populate.patch` menambahkan `qcom,msm8226-venus-iommu` (`ARM_V7S`, `oas=32`, `no_afe`, `no_stall`, `TLBIVA`, `reset_on_suspend` dengan `VENUS0_RESET` & `ctx_restore`, `qcom,msm-iommu-v1-sec` untuk `venus_cp`/`venus_fw`, serta skip `CB_FSR` probe / guard IRQ saat suspended).
+     - `0005-venus-msm8226-support.patch` menambahkan `qcom,msm8226-venus` (IOVA non-secure `0x40000000..0x7f000000`, `devm_ioremap()`, `vcodec0` min `66.7 MHz` / max `160 MHz`, `pas_shutdown(9)` sebelum `pas_init_image`, toleransi `pas_mem_setup`, release `VBIF_AXI_HALT_CTRL0` & clear `CPU_CS_SCIACMDARG0`, ISR guard, skip 8x8 transform HFI 1xx, dan fix `vdec`/`venc` session release).
+   - **Verifikasi live (`modprobe -a venus_core venus_dec venus_enc`):**
+     - `pas_shutdown(9)=0`, `pas_init_image(9)=0`, `pas_mem_setup(9)=0`, `pas_auth_and_reset(9)=0`, `hfi_core_init=0`, `enum_dec=0`, `enum_enc=0`.
+     - `/dev/video0` (Decoder): `H264`, `VP80`, `VC1G`, `VC1L`, `MPG4`, `MPG2`, `H263`, `XVID` → `NV12`.
+     - `/dev/video1` (Encoder): `NV12` → `H264`, `VP80`, `MPG4`, `H263`.
+     - **Benchmark `ffmpeg` hardware (`v4l2m2m`):**
+       - `h264_v4l2m2m` decode: `320x240` **`12.7x`**, `1280x720` High **`3.65x`** (~104 fps), `1920x1080` High **`1.49x`** (~45 fps).
+       - `vp8_v4l2m2m` encode→decode round-trip (`320x240`): encode **`1.13x`** (30/30 frame), SW decode **`16.5x`** (30/30 frame), HW decode **`6.97x`**.
+       - `h264_v4l2m2m` encode (`320x240` rawvideo NV12): **`6.53x–6.81x`** (30/30 frame, `213 KiB`).
+     - `venus_rt=suspended`, `iommu_rt=suspended` setelah idle, **`0` IOMMU fault / kernel error**.
+     - *Catatan userspace `ffmpeg 9.1`:* wrapper `h264_v4l2m2m` di `ffmpeg 9.1` memaksa `sequence_header_mode=0` (raw `.h264` tanpa SPS/PPS di frame pertama) dan segfault pada `lavfi yuv420p→nv12` inline atau encode `720p`; untuk aplikasi langsung V4L2/GStreamer gunakan `sequence_header_mode=1` (default driver). Fallback software `libx264` tetap tersedia.
 2. **[Planned — setelah #1 selesai] Kamera Depan (`OV5695`, 5 MP → `/dev/video*`):**
    - Cek kompatibilitas `CAMSS_8x16` di `drivers/media/platform/qcom/camss/camss.c` untuk MSM8226 (`VFE40` `0xfda10000`, `ISPIF` `0xfda0a000`, `CSID1` `0xfda08400`, `CSIPHY1` `0xfda0b000`).
    - Wire `camss` + `cci` + `ov5695@6c` (MCLK GPIO `26`, reset GPIO `37`, `cam_vdig=1.2V`, `cam_vio=1.8V`, `cam_vana=2.85V`, lane mask `0x03`) di DTS.
