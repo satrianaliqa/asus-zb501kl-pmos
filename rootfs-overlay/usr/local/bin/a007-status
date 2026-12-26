@@ -1,11 +1,13 @@
 #!/bin/sh
 find_iio() {
-	pat="$1"
 	for d in /sys/bus/iio/devices/iio:device*; do
 		[ -d "$d" ] || continue
-		case "$(cat "$d/name" 2>/dev/null || true)" in
-			$pat) echo "$d"; return 0 ;;
-		esac
+		name="$(cat "$d/name" 2>/dev/null || true)"
+		for pat in "$@"; do
+			case "$name" in
+				$pat) echo "$d"; return 0 ;;
+			esac
+		done
 	done
 	echo ""
 }
@@ -21,8 +23,8 @@ find_tz() {
 	echo ""
 }
 
-VADC="$(find_iio '*vadc*')"
-IADC="$(find_iio '*iadc*')"
+VADC="$(find_iio '*vadc*' '*adc@3100*')"
+IADC="$(find_iio '*iadc*' '*adc@3600*')"
 TZ0="$(find_tz 'cpu0-thermal')"
 TZ1="$(find_tz 'cpu1-thermal')"
 

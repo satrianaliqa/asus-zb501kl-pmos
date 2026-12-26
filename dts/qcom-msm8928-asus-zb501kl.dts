@@ -305,7 +305,7 @@
 
 		rotation = <90>;
 		orientation = <1>;
-		flash-leds = <&flash_rear>;
+		/* flash-leds omitted: leds-sky81296 is plain leds-class (no v4l2-flash subdev) */
 		lens-focus = <&dw9714>;
 
 		port {
@@ -334,7 +334,7 @@
 
 		rotation = <270>;
 		orientation = <0>;
-		flash-leds = <&flash_front>;
+		/* flash-leds omitted: leds-sky81296 is plain leds-class (no v4l2-flash subdev) */
 
 		port {
 			ov5695_ep: endpoint {
