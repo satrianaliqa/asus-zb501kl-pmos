@@ -52,6 +52,7 @@ grep -q "ARCH_QCOM && (ARM || ARM64)" "$KSRC/drivers/media/platform/qcom/venus/K
 grep -q "IOMMU_DMA || IOMMU_API" "$KSRC/drivers/media/platform/qcom/camss/Kconfig" \
 	|| { echo "ERROR: 0004-enable-venus-arm32.patch (camss) failed!" >&2; exit 1; }
 grep -q "qcom,msm8226-venus" "$KSRC/drivers/media/platform/qcom/venus/core.c" \
+	&& grep -q "IS_V1(inst->core)" "$KSRC/drivers/media/platform/qcom/venus/venc_ctrls.c" \
 	|| { echo "ERROR: 0005-venus-msm8226-support.patch failed!" >&2; exit 1; }
 grep -q "msm8226_gate_unused_mdss" "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
 	|| { echo "ERROR: 0006-mmcc-msm8226-headless-mdss-gate.patch failed!" >&2; exit 1; }
