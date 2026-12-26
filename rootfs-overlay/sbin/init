@@ -18,7 +18,7 @@ mountpoint -q /sys/kernel/debug  || mount -t debugfs none /sys/kernel/debug 2>/d
 # Defaults (overridable via /etc/a007-build.env and /etc/a007.conf)
 BUILD_PROFILE=prod
 DEBUG_MODE=0
-USB_CHARGE_LIMIT_UA=500000
+USB_CHARGE_LIMIT_UA=2500000
 WIFI_AUTO_CONNECT=1
 WIFI_POWER_SAVE=off
 IDLE_LED_BRIGHTNESS=32
@@ -84,7 +84,7 @@ if command -v modprobe >/dev/null 2>&1; then
 	done
 fi
 
-# 2. Safe USB charging limit (default 500 mA for laptop/PC USB ports)
+# 2. USB charging current limit (default 2500 mA hardware max; configurable in /etc/a007.conf)
 if [ -w /sys/class/power_supply/smbb-usbin/charge_control_limit ]; then
 	echo "$USB_CHARGE_LIMIT_UA" > /sys/class/power_supply/smbb-usbin/charge_control_limit 2>>"$LOG" \
 		&& log "USB charge limit -> ${USB_CHARGE_LIMIT_UA}uA"
@@ -251,8 +251,10 @@ WEOF
 	# Idle GenPDs (camss_vfe, mdss, oxili_cx) remain off-0 until actively used;
 	# venus0_gdsc is PWRSTS_ON in mainline mmcc-msm8974.c (all 3 Venus clocks gated at idle).
 	if command -v modprobe >/dev/null 2>&1; then
-		modprobe -a i2c_qcom_cci ov5695 ov13850 qcom_camss 2>>"$LOG" \
-			&& log "Cameras loaded (OV5695/OV13850/CAMSS)" || log "Cameras load WARN"
+		modprobe leds-sky81296 2>>"$LOG" \
+			&& log "SKY81296 dual torch LEDs loaded" || log "SKY81296 load WARN"
+		modprobe -a i2c_qcom_cci dw9714 ov5695 ov13850 qcom_camss 2>>"$LOG" \
+			&& log "Cameras loaded (OV5695/OV13850/DW9714/CAMSS)" || log "Cameras load WARN"
 		if [ -f /lib/firmware/qcom/msm8926/zb501kl/venus.mdt ]; then
 			modprobe venus_core 2>>"$LOG" && sleep 0.5 && modprobe -a venus_dec venus_enc 2>>"$LOG" \
 				&& log "Venus HW codec loaded" || log "Venus load WARN"

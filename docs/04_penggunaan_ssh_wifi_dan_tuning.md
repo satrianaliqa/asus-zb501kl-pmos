@@ -25,7 +25,7 @@ screen /dev/ttyACM0 115200
 
 ### `/etc/a007.conf`
 ```sh
-USB_CHARGE_LIMIT_UA=500000   # 500000 = aman untuk port USB PC/laptop
+USB_CHARGE_LIMIT_UA=2500000  # 2500000 = maksimum hardware SMBB (500000 = aman untuk port USB PC/laptop)
                              # 1000000-1500000 = charger dinding 1A-1.5A
 WIFI_AUTO_CONNECT=1          # 1 = auto-connect Wi-Fi saat boot dari /etc/wifi.conf
 WIFI_POWER_SAVE=off          # "off" mencegah error wcn36xx hal_enter_bmps (err=1) & drop TX rate
@@ -55,7 +55,7 @@ COUNTRY="ID"
 ## 5. Pengisian Daya 24/7 (Bypass / Float Cap)
 
 - Dengan `qcom,auto-recharge-threshold-voltage = <3500000>` di DTS, batas `voltage_max = 3700000` (3.70 V) pada `smbb-bif` mengunci `status = Discharging` tanpa badai IRQ (`0` IRQ/10s), ideal untuk pemakaian server 24/7 yang selalu tercolok.
-- Tetap gunakan `USB_CHARGE_LIMIT_UA=500000` saat dicolok ke port USB PC/laptop.
+- Default codebase adalah `USB_CHARGE_LIMIT_UA=2500000` (maksimum hardware `smbb-usbin`); turunkan ke `500000` di `/etc/a007.conf` jika ingin membatasi arus pada port USB PC/laptop.
 - Untuk melihat tegangan input & bus real-time, periksa `in_voltage0_input` (`usb_in`), `in_voltage7_input` (`vph_pwr`), `in_voltage6_raw` (`vbat_sns`), dan `iio:device1/in_current0_raw` (`IADC`).
 
 ## 6. Reboot / Poweroff Bersih & Mitigasi Keausan eMMC

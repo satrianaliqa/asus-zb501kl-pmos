@@ -274,6 +274,13 @@
 };
 
 &cci_i2c0 {
+	/* Rear camera VCM autofocus actuator (stock qcom,actuator@18 -> 7-bit 0x0c, DW9714/DW9716) */
+	dw9714: lens@c {
+		compatible = "dongwoon,dw9714";
+		reg = <0x0c>;
+		vcc-supply = <&pm8226_l15>;
+	};
+
 	/* Rear camera: OmniVision OV13850 (13 MP, 4-lane CSI2 on CSIPHY0/CSID0; LN0/2/3/4 data, LN1 clk; stock mask=0x1f) */
 	ov13850: camera@10 {
 		compatible = "ovti,ov13850";
@@ -287,6 +294,8 @@
 		avdd-supply = <&pm8226_l28>;
 		dovdd-supply = <&pm8226_l27>;
 		dvdd-supply = <&pm8226_l5>;
+
+		lens-focus = <&dw9714>;
 
 		port {
 			ov13850_ep: endpoint {

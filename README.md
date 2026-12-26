@@ -11,7 +11,7 @@ Open-source, from-source **mainline Linux 6.16.12** (`msm8226-mainline/linux`, t
 
 | Subsystem | Status | Highlights |
 |---|---|---|
-| CPU (`4× Cortex-A7`) | Working | Full MSM8928 OPP **`300–1401.6 MHz`** (`pm8226_s2` RANGE 1 fix); kernel default `powersave` |
+| CPU (`4× Cortex-A7`) | Working | Full MSM8928 OPP **`300–1401.6 MHz`** (`pm8226_s2` RANGE 1 fix); kernel default `schedutil` |
 | RAM (`2 GB`) & CMA | Working | `~1.85 GiB` free idle; **`96 MiB` reusable `linux,cma`** (`0x7a000000`) |
 | eMMC (`16 GB`) | Working | `HS200`, `ext4` (`noatime,commit=60`), clean unmount & `0` orphan inodes |
 | USB Gadget (`ci_hdrc.0`) | Working | Composite `RNDIS` + `ACM` (`/dev/ttyACM0`), DHCP `172.16.42.1 → .2` |
