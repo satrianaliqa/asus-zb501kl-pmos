@@ -8,6 +8,7 @@ Indeks laporan temuan dan catatan audit untuk branch `dev` (`asus-zb501kl-pmos`)
 | [02_missing_dri_audio_video_and_wcn36xx_bmps.md](02_missing_dri_audio_video_and_wcn36xx_bmps.md) | DRI/GPU, audio, video codec (Venus), dan `wcn36xx` BMPS | **SELESAI (`86f95d6`)** — Adreno A305B `/dev/dri/renderD128` + `card0`, Venus, `OV5695`/`OV13850` 4-lane, `WCD9306` `pcmC0D0p`/`pcmC0D1c`, `wcn36xx` 0 BMPS error |
 | [03_pm8226_smbb_missing_bms_and_bypass_charging.md](03_pm8226_smbb_missing_bms_and_bypass_charging.md) | PM8226 SMBB bypass charging (`charge_behaviour`) & BMS/VADC | **SELESAI** (`0002`, `0003`) — `charge_behaviour` & VADC (`vbat_sns`/`vph_pwr`/suhu); BMS unified node opsional |
 | [04_uptime_audit_spmi_l20_tsens_and_tailscale.md](04_uptime_audit_spmi_l20_tsens_and_tailscale.md) | Audit uptime >36 jam & verifikasi ulang `86f95d6`: SPMI, `l20`/`l16`, TSENS IRQ 55, `venus0` GenPD, Tailscale `XT_MARK`/`nftables` | **SELESAI (`86f95d6`)** — SPMI `0`, Tailscale `Health: []`, seluruh 9 GenPD `off-0` |
+| [05_full_codebase_audit_20261226.md](05_full_codebase_audit_20261226.md) | Audit menyeluruh seluruh codebase (patch `0001`–`0014`, config, DTS vs `stock_dtb2.dts`, init, TWRP, scripts, CI) | **DALAM PERBAIKAN (`/goal`)** |
 
 ## Urutan Kerja Aktif (Seluruh Item Kernel Selesai di `dev` `86f95d6`)
 

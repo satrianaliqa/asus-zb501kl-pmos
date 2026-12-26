@@ -14,7 +14,7 @@ resuscitation path.
 
 --- a/arch/arm/mach-qcom/platsmp.c
 +++ b/arch/arm/mach-qcom/platsmp.c
-@@ -45,9 +45,21 @@
+@@ -45,9 +45,22 @@
  extern void secondary_startup_arm(void);
  
  #ifdef CONFIG_HOTPLUG_CPU
@@ -26,25 +26,25 @@ resuscitation path.
 +	/*
 +	 * MSM8226/MSM8928 TZ only guarantees cold-boot entry once per boot
 +	 * (resetting BHS/CORE_RST in cpu_kill() hangs on re-online). Park in
-+	 * WFI until qcom_boot_secondary() signals qcom_cpu_wake + SEV/IPI,
++	 * WFE until qcom_boot_secondary() signals qcom_cpu_wake + SEV/IPI,
 +	 * then return to arch_cpu_idle_dead()'s secondary_start_kernel() path.
++	 * Note: offline CPUs stay coherent in RAM (incompatible with kexec).
 +	 */
-+	while (!READ_ONCE(per_cpu(qcom_cpu_wake, cpu)))
++	while (!smp_load_acquire(&per_cpu(qcom_cpu_wake, cpu)))
 +		wfe();
 +
 +	WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 0);
-+	smp_wmb();
++	smp_mb();
  }
  #endif
  
-@@ -322,6 +334,13 @@
+@@ -322,6 +335,12 @@
  		if (!ret)
  			per_cpu(cold_boot_done, cpu) = true;
  	}
 +#ifdef CONFIG_HOTPLUG_CPU
 +	else {
-+		WRITE_ONCE(per_cpu(qcom_cpu_wake, cpu), 1);
-+		smp_wmb();
++		smp_store_release(&per_cpu(qcom_cpu_wake, cpu), 1);
 +		dsb_sev();
 +	}
 +#endif

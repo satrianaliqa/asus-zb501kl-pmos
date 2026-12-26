@@ -92,7 +92,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  };
  
  enum slimbus_mode_enum_type_v01 {
-@@ -758,12 +789,131 @@
+@@ -758,12 +789,135 @@
  	return ret;
  }
  
@@ -156,11 +156,13 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
 +	struct completion *comp = NULL;
 +	u32 stat, clr;
 +
-+	/* NGD child not registered yet: nothing of ours can be pending */
-+	if (!ctrl->ngd || !ctrl->ctrl.dev)
++	struct qcom_slim_ngd *ngd = READ_ONCE(ctrl->ngd);
++
++	/* NGD child not registered or suspended: avoid unclocked MMIO access */
++	if (!ngd || !ctrl->ctrl.dev || pm_runtime_suspended(ctrl->ctrl.dev))
 +		return IRQ_NONE;
 +
-+	base = READ_ONCE(ctrl->ngd->base);
++	base = READ_ONCE(ngd->base);
 +	stat = readl_relaxed(base + NGD_INT_STAT);
 +	if (!stat)
 +		return IRQ_NONE;
@@ -175,13 +177,16 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
 +			ctrl->pio_tx_err = -EIO;
 +		comp = ctrl->pio_tx_comp;
 +		ctrl->pio_tx_comp = NULL;
++		/* Complete inside tx_buf_lock before caller can unwind on-stack tx_sent */
++		if (comp)
++			complete(comp);
 +		spin_unlock(&ctrl->tx_buf_lock);
 +		if (stat & NGD_INT_ERR_MASK)
 +			dev_err(ctrl->dev, "NGD error interrupt 0x%x\n", stat);
 +	}
 +
 +	if (stat & NGD_INT_RX_MSG_RCVD) {
-+		u32 rx[SLIM_MSGQ_BUF_LEN / 4];
++		u32 rx[SLIM_MSGQ_BUF_LEN / 4] = {};
 +		int i, words;
 +
 +		rx[0] = readl_relaxed(base + NGD_RX_MSG);
@@ -193,9 +198,11 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
 +		writel_relaxed(NGD_INT_RX_MSG_RCVD, base + NGD_INT_CLR);
 +		/* clear must land before the next message can be latched */
 +		mb();
-+		dev_dbg(ctrl->dev, "PIO RX 0x%08x 0x%08x\n", rx[0],
-+			words > 1 ? rx[1] : 0);
-+		qcom_slim_ngd_rx(ctrl, (u8 *)rx);
++		if (words > 0) {
++			dev_dbg(ctrl->dev, "PIO RX 0x%08x 0x%08x\n", rx[0],
++				words > 1 ? rx[1] : 0);
++			qcom_slim_ngd_rx(ctrl, (u8 *)rx);
++		}
 +	} else {
 +		mb();
 +	}
@@ -204,9 +211,6 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
 +		dev_dbg(ctrl->dev, "reconfig done\n");
 +	if (stat & NGD_INT_IE_VE_CHG)
 +		dev_info(ctrl->dev, "NGD IE/VE change\n");
-+
-+	if (comp)
-+		complete(comp);
 +
 +	return IRQ_HANDLED;
 +}
@@ -225,7 +229,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	if (pm_runtime_suspended(ctrl->ctrl.dev)) {
  		dev_warn_once(ctrl->dev, "Interrupt received while suspended\n");
  		return IRQ_NONE;
-@@ -792,6 +942,7 @@
+@@ -792,6 +946,7 @@
  	unsigned long time_left;
  	u8 wbuf[SLIM_MSGQ_BUF_LEN];
  	u8 rbuf[SLIM_MSGQ_BUF_LEN];
@@ -233,7 +237,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	u32 *pbuf;
  	u8 *puc;
  	u8 la = txn->la;
-@@ -811,7 +962,12 @@
+@@ -811,7 +966,12 @@
  		return -EINVAL;
  	}
  
@@ -247,7 +251,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	if (!pbuf) {
  		dev_err(ctrl->dev, "Message buffer unavailable\n");
  		return -ENOMEM;
-@@ -885,13 +1041,29 @@
+@@ -885,13 +1045,29 @@
  		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
  
  	mutex_lock(&ctrl->tx_lock);
@@ -278,7 +282,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	if (!time_left) {
  		dev_err(sctrl->dev, "TX timed out:MC:0x%x,mt:0x%x", txn->mc,
  					txn->mt);
-@@ -1146,10 +1318,44 @@
+@@ -1146,10 +1322,44 @@
  	return 0;
  }
  
@@ -323,7 +327,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	if (ctrl->state == QCOM_SLIM_NGD_CTRL_DOWN ||
  		ctrl->state == QCOM_SLIM_NGD_CTRL_ASLEEP)
  		qcom_slim_ngd_init_dma(ctrl);
-@@ -1193,6 +1399,9 @@
+@@ -1193,6 +1403,9 @@
  	/* Version info in 16 MSbits */
  	ctrl->ver >>= 16;
  
@@ -333,7 +337,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	laddr = readl_relaxed(ngd->base + NGD_STATUS);
  	if (laddr & NGD_LADDR) {
  		/*
-@@ -1214,10 +1423,12 @@
+@@ -1214,10 +1427,12 @@
  	reinit_completion(&ctrl->reconf);
  
  	writel_relaxed(DEF_NGD_INT_MASK, ngd->base + NGD_INT_EN);
@@ -349,7 +353,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	qcom_slim_ngd_setup(ctrl);
  
  	time_left = wait_for_completion_timeout(&ctrl->reconf, HZ);
-@@ -1374,6 +1585,14 @@
+@@ -1374,6 +1589,14 @@
  
  	complete(&ctrl->qmi_up);
  
@@ -364,7 +368,19 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	return 0;
  }
  
-@@ -1426,6 +1645,9 @@
+@@ -1388,6 +1611,11 @@
+ 	reinit_completion(&ctrl->qmi_up);
+ 	qmi->svc_info.sq_node = 0;
+ 	qmi->svc_info.sq_port = 0;
++	if (ctrl->no_pdr) {
++		mutex_lock(&ctrl->ssr_lock);
++		qcom_slim_ngd_enable(ctrl, false);
++		mutex_unlock(&ctrl->ssr_lock);
++	}
+ }
+ 
+ static const struct qmi_ops qcom_slim_ngd_qmi_svc_event_ops = {
+@@ -1426,6 +1654,9 @@
  
  static const struct of_device_id qcom_slim_ngd_dt_match[] = {
  	{
@@ -374,7 +390,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  		.compatible = "qcom,slim-ngd-v1.5.0",
  		.data = &ngd_v1_5_offset_info,
  	},{
-@@ -1460,6 +1682,11 @@
+@@ -1460,6 +1691,11 @@
  	}
  
  	mutex_lock(&ctrl->ssr_lock);
@@ -386,7 +402,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	qcom_slim_ngd_enable(ctrl, true);
  	mutex_unlock(&ctrl->ssr_lock);
  }
-@@ -1549,17 +1776,22 @@
+@@ -1549,17 +1785,22 @@
  			return ret;
  		}
  		ngd->pdev->dev.of_node = node;
@@ -411,7 +427,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  
  		return 0;
  	}
-@@ -1581,34 +1813,35 @@
+@@ -1581,34 +1822,35 @@
  	pm_runtime_set_suspended(dev);
  	pm_runtime_enable(dev);
  	pm_runtime_get_noresume(dev);
@@ -460,7 +476,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	int ret;
  	struct pdr_service *pds;
  
-@@ -1622,6 +1855,20 @@
+@@ -1622,6 +1864,20 @@
  	if (IS_ERR(ctrl->base))
  		return PTR_ERR(ctrl->base);
  
@@ -481,7 +497,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	ret = platform_get_irq(pdev, 0);
  	if (ret < 0)
  		return ret;
-@@ -1651,11 +1898,16 @@
+@@ -1651,11 +1907,16 @@
  
  	mutex_init(&ctrl->tx_lock);
  	mutex_init(&ctrl->ssr_lock);
@@ -499,7 +515,7 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	ctrl->pdr = pdr_handle_alloc(slim_pd_status, ctrl);
  	if (IS_ERR(ctrl->pdr)) {
  		ret = dev_err_probe(dev, PTR_ERR(ctrl->pdr),
-@@ -1669,6 +1921,7 @@
+@@ -1669,6 +1930,7 @@
  		goto err_pdr_lookup;
  	}
  
@@ -507,7 +523,14 @@ diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
  	platform_driver_register(&qcom_slim_ngd_driver);
  	return of_qcom_slim_ngd_register(dev, ctrl);
  
-diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
+@@ -1690,6 +1952,7 @@
+ {
+ 	struct qcom_slim_ngd_ctrl *ctrl = platform_get_drvdata(pdev);
+ 
++	cancel_work_sync(&ctrl->ngd_up_work);
+ 	pm_runtime_disable(&pdev->dev);
+ 	pdr_handle_release(ctrl->pdr);
+ 	qcom_unregister_ssr_notifier(ctrl->notifier, &ctrl->nb);
 --- a/drivers/soc/qcom/qcom_pd_mapper.c
 +++ b/drivers/soc/qcom/qcom_pd_mapper.c
 @@ -360,6 +360,15 @@
@@ -578,7 +601,7 @@ diff --git a/sound/soc/codecs/wcd9306.c b/sound/soc/codecs/wcd9306.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/soc/codecs/wcd9306.c
-@@ -0,0 +1,2160 @@
+@@ -0,0 +1,2259 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Qualcomm WCD9306 (tapan) audio codec, SLIMbus interface.
@@ -719,6 +742,10 @@ new file mode 100644
 +	bool is_9302;		/* WCD9302: speaker on RX3 instead of RX4 */
 +	u8 spk_int;		/* speaker interpolator index: 3 (RX4) or 2 (RX3) */
 +
++	/* guards registered / init path in wcd9306_slim_status */
++	struct mutex init_lock;
++	/* guards slim_ch_list, rx_port_value, tx_port_value */
++	struct mutex slim_ch_lock;
 +	/* bandgap and clock block (wcd9xxx-resmgr), under clk_lock */
 +	struct mutex clk_lock;
 +	int bg_users;
@@ -743,7 +770,7 @@ new file mode 100644
 +};
 +
 +static bool allow_rco = true;
-+module_param(allow_rco, bool, 0644);
++module_param(allow_rco, bool, 0444);
 +MODULE_PARM_DESC(allow_rco,
 +	"sem MCLK no DT, usar o oscilador RC interno do codec (so para teste)");
 +
@@ -913,6 +940,8 @@ new file mode 100644
 +
 +	mutex_lock(&wcd->clk_lock);
 +	if (enable) {
++		if (wcd->mclk_on)
++			goto out;
 +		if (wcd->mclk) {
 +			ret = clk_prepare_enable(wcd->mclk);
 +			if (ret) {
@@ -922,11 +951,15 @@ new file mode 100644
 +		}
 +		wcd9306_get_bandgap(wcd);
 +		wcd9306_get_clk_block(wcd, type);
++		wcd->mclk_on = true;
 +	} else {
++		if (!wcd->mclk_on)
++			goto out;
 +		wcd9306_put_clk_block(wcd, type);
 +		wcd9306_put_bandgap(wcd);
 +		if (wcd->mclk)
 +			clk_disable_unprepare(wcd->mclk);
++		wcd->mclk_on = false;
 +	}
 +out:
 +	mutex_unlock(&wcd->clk_lock);
@@ -1492,17 +1525,31 @@ new file mode 100644
 +	struct snd_soc_component *comp = snd_soc_dapm_to_component(w->dapm);
 +	struct wcd9306_priv *wcd = snd_soc_component_get_drvdata(comp);
 +	struct wcd9306_dai_data *dai = &wcd->dai[w->shift];
-+	struct wcd9306_slim_ch *ch;
++	unsigned int port;
 +
 +	if (event != SND_SOC_DAPM_POST_PMD)
 +		return 0;
 +
-+	/* port disable; slim_stream_disable already took the channels down */
-+	list_for_each_entry(ch, &dai->slim_ch_list, list)
-+		regmap_write(wcd->if_regmap,
-+			     w->shift == AIF1_CAP ?
-+			     WCD9306_SLIM_TX_PORT_CFG(ch->port) :
-+			     WCD9306_SLIM_RX_PORT_CFG(ch->port), 0x00);
++	/* port disable via recorded port_mask even if mux was already cleared */
++	mutex_lock(&wcd->slim_ch_lock);
++	if (w->shift == AIF1_CAP) {
++		for (port = 0; port < WCD9306_TX_MAX; port++) {
++			u32 p = wcd->tx_chs[port].port;
++
++			if (dai->sconfig.port_mask & BIT(p))
++				regmap_write(wcd->if_regmap,
++					     WCD9306_SLIM_TX_PORT_CFG(p), 0x00);
++		}
++	} else {
++		for (port = 0; port < WCD9306_RX_MAX; port++) {
++			u32 p = wcd->rx_chs[port].port;
++
++			if (dai->sconfig.port_mask & BIT(p))
++				regmap_write(wcd->if_regmap,
++					     WCD9306_SLIM_RX_PORT_CFG(p), 0x00);
++		}
++	}
++	mutex_unlock(&wcd->slim_ch_lock);
 +	return 0;
 +}
 +
@@ -1630,14 +1677,18 @@ new file mode 100644
 +	u32 port_id = mc->shift;
 +	u32 enable = !!ucontrol->value.integer.value[0];
 +
-+	if (wcd->tx_port_value[port_id] == enable)
++	mutex_lock(&wcd->slim_ch_lock);
++	if (wcd->tx_port_value[port_id] == enable) {
++		mutex_unlock(&wcd->slim_ch_lock);
 +		return 0;
++	}
 +
 +	wcd->tx_port_value[port_id] = enable;
 +	list_del_init(&wcd->tx_chs[port_id].list);
 +	if (enable)
 +		list_add_tail(&wcd->tx_chs[port_id].list,
 +			      &wcd->dai[AIF1_CAP].slim_ch_list);
++	mutex_unlock(&wcd->slim_ch_lock);
 +
 +	snd_soc_dapm_mixer_update_power(w->dapm, kc, enable, NULL);
 +	return 1;
@@ -1669,14 +1720,18 @@ new file mode 100644
 +
 +	if (val >= ARRAY_SIZE(slim_rx_mux_text))
 +		return -EINVAL;
-+	if (wcd->rx_port_value[port_id] == val)
++	mutex_lock(&wcd->slim_ch_lock);
++	if (wcd->rx_port_value[port_id] == val) {
++		mutex_unlock(&wcd->slim_ch_lock);
 +		return 0;
++	}
 +
 +	wcd->rx_port_value[port_id] = val;
 +	list_del_init(&wcd->rx_chs[port_id].list);
 +	if (val == 1)
 +		list_add_tail(&wcd->rx_chs[port_id].list,
 +			      &wcd->dai[AIF1_PB].slim_ch_list);
++	mutex_unlock(&wcd->slim_ch_lock);
 +
 +	snd_soc_dapm_mux_update_power(w->dapm, kc, val, e, NULL);
 +	return 1;
@@ -2000,6 +2055,7 @@ new file mode 100644
 +		unsigned int r1 = snd_soc_component_read(comp, TAPAN_A_CDC_CONN_RX1_B1_CTL);
 +		unsigned int r2 = snd_soc_component_read(comp, TAPAN_A_CDC_CONN_RX2_B1_CTL);
 +
++		mutex_lock(&wcd->slim_ch_lock);
 +		list_for_each_entry(ch, &wcd->dai[dai->id].slim_ch_list, list) {
 +			/* RX_MIX1 input value: RX1 = 5 .. RX5 = 9 */
 +			inp = ch->port - WCD9306_RX_PORT_START + 5;
@@ -2015,6 +2071,7 @@ new file mode 100644
 +				snd_soc_component_update_bits(comp,
 +					TAPAN_A_CDC_RX2_B5_CTL, 0xe0, val);
 +		}
++		mutex_unlock(&wcd->slim_ch_lock);
 +	}
 +	return 0;
 +}
@@ -2029,6 +2086,7 @@ new file mode 100644
 +	u16 payload = 0;
 +	int ret, i;
 +
++	mutex_lock(&wcd->slim_ch_lock);
 +	cfg->ch_count = 0;
 +	cfg->direction = stream;
 +	cfg->port_mask = 0;
@@ -2038,16 +2096,22 @@ new file mode 100644
 +		payload |= 1 << ch->shift;
 +		cfg->port_mask |= BIT(ch->port);
 +	}
-+	if (!cfg->ch_count)
++	if (!cfg->ch_count) {
++		mutex_unlock(&wcd->slim_ch_lock);
 +		return -EINVAL;
++	}
 +
 +	kfree(cfg->chs);
 +	cfg->chs = kcalloc(cfg->ch_count, sizeof(unsigned int), GFP_KERNEL);
-+	if (!cfg->chs)
++	if (!cfg->chs) {
++		mutex_unlock(&wcd->slim_ch_lock);
 +		return -ENOMEM;
++	}
 +
 +	i = 0;
 +	list_for_each_entry(ch, &dai_data->slim_ch_list, list) {
++		if (i >= cfg->ch_count)
++			break;
 +		cfg->chs[i++] = ch->ch_num;
 +		if (is_tx) {
 +			ret = regmap_write(wcd->if_regmap,
@@ -2073,12 +2137,20 @@ new file mode 100644
 +			goto err;
 +	}
 +
-+	if (!dai_data->sruntime)
++	if (!dai_data->sruntime) {
 +		dai_data->sruntime = slim_stream_allocate(wcd->slim,
 +							  "WCD9306-SLIM");
++		if (IS_ERR(dai_data->sruntime)) {
++			ret = PTR_ERR(dai_data->sruntime);
++			dai_data->sruntime = NULL;
++			goto err;
++		}
++	}
++	mutex_unlock(&wcd->slim_ch_lock);
 +	return 0;
 +
 +err:
++	mutex_unlock(&wcd->slim_ch_lock);
 +	dev_err(wcd->dev, "SLIMbus port setup failed: %d\n", ret);
 +	kfree(cfg->chs);
 +	cfg->chs = NULL;
@@ -2168,11 +2240,16 @@ new file mode 100644
 +	case SNDRV_PCM_TRIGGER_RESUME:
 +	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE: {
 +		int ret = slim_stream_prepare(dai_data->sruntime, &dai_data->sconfig);
-+		if (ret)
++		if (ret) {
 +			dev_err(wcd->dev, "slim_stream_prepare failed: %d\n", ret);
++			return ret;
++		}
 +		ret = slim_stream_enable(dai_data->sruntime);
-+		if (ret)
++		if (ret) {
 +			dev_err(wcd->dev, "slim_stream_enable failed: %d\n", ret);
++			slim_stream_unprepare(dai_data->sruntime);
++			return ret;
++		}
 +		break;
 +	}
 +	case SNDRV_PCM_TRIGGER_STOP:
@@ -2252,16 +2329,20 @@ new file mode 100644
 +	if (dai->id == AIF1_PB) {
 +		if (!rx_slot || !rx_num)
 +			return -EINVAL;
++		mutex_lock(&wcd->slim_ch_lock);
 +		list_for_each_entry(ch, &wcd->dai[dai->id].slim_ch_list, list)
 +			rx_slot[i++] = ch->ch_num;
++		mutex_unlock(&wcd->slim_ch_lock);
 +		*rx_num = i;
 +		return 0;
 +	}
 +	if (dai->id == AIF1_CAP) {
 +		if (!tx_slot || !tx_num)
 +			return -EINVAL;
++		mutex_lock(&wcd->slim_ch_lock);
 +		list_for_each_entry(ch, &wcd->dai[dai->id].slim_ch_list, list)
 +			tx_slot[i++] = ch->ch_num;
++		mutex_unlock(&wcd->slim_ch_lock);
 +		*tx_num = i;
 +		return 0;
 +	}
@@ -2347,10 +2428,27 @@ new file mode 100644
 +	struct wcd9306_priv *wcd = dev_get_drvdata(comp->dev);
 +	int i;
 +
++	mutex_lock(&wcd->slim_ch_lock);
++	for (i = 0; i < WCD9306_RX_MAX; i++) {
++		list_del_init(&wcd->rx_chs[i].list);
++		wcd->rx_port_value[i] = 0;
++	}
++	for (i = 0; i < WCD9306_TX_MAX; i++) {
++		list_del_init(&wcd->tx_chs[i].list);
++		wcd->tx_port_value[i] = 0;
++	}
 +	for (i = 0; i < NUM_CODEC_DAIS; i++) {
++		if (wcd->dai[i].sruntime) {
++			slim_stream_free(wcd->dai[i].sruntime);
++			wcd->dai[i].sruntime = NULL;
++		}
 +		kfree(wcd->dai[i].sconfig.chs);
 +		wcd->dai[i].sconfig.chs = NULL;
++		wcd->dai[i].sconfig.ch_count = 0;
++		wcd->dai[i].sconfig.port_mask = 0;
 +	}
++	wcd->component = NULL;
++	mutex_unlock(&wcd->slim_ch_lock);
 +}
 +
 +static int wcd9306_comp_set_sysclk(struct snd_soc_component *comp,
@@ -2431,7 +2529,7 @@ new file mode 100644
 +static bool wcd9306_is_9302(struct wcd9306_priv *wcd)
 +{
 +	struct regmap *rm = wcd->regmap;
-+	unsigned int st = 0, d[8];
++	unsigned int st = 0, d[8] = {};
 +	int i, tries;
 +
 +	mutex_lock(&wcd->clk_lock);
@@ -2440,13 +2538,16 @@ new file mode 100644
 +
 +	regmap_update_bits(rm, TAPAN_A_QFUSE_CTL, 0x03, 0x03);
 +	for (tries = 0; tries < 100; tries++) {
-+		regmap_read(rm, TAPAN_A_QFUSE_STATUS, &st);
++		if (regmap_read(rm, TAPAN_A_QFUSE_STATUS, &st))
++			st = 0;
 +		if (st)
 +			break;
 +		usleep_range(1000, 1100);
 +	}
-+	for (i = 0; i < 8; i++)
-+		regmap_read(rm, TAPAN_A_QFUSE_DATA_OUT0 + i, &d[i]);
++	for (i = 0; i < 8; i++) {
++		if (regmap_read(rm, TAPAN_A_QFUSE_DATA_OUT0 + i, &d[i]))
++			d[i] = 0;
++	}
 +
 +	wcd9306_put_clk_block(wcd, WCD9306_CLK_RCO);
 +	wcd9306_put_bandgap(wcd);
@@ -2591,6 +2692,13 @@ new file mode 100644
 +	return slim_get_device(sdev->ctrl, &ea);
 +}
 +
++static void wcd9306_put_ifd(void *data)
++{
++	struct slim_device *ifd = data;
++
++	put_device(&ifd->dev);
++}
++
 +static int wcd9306_slim_status(struct slim_device *sdev,
 +			       enum slim_device_status status)
 +{
@@ -2598,11 +2706,15 @@ new file mode 100644
 +	struct wcd9306_priv *wcd = dev_get_drvdata(dev);
 +	struct device_node *np;
 +	struct slim_device *ifd;
++	int ret;
 +
 +	dev_info(dev, "SLIMbus %s, LA 0x%x\n",
 +		 status == SLIM_DEVICE_STATUS_UP ? "UP" : "DOWN", sdev->laddr);
-+	if (status != SLIM_DEVICE_STATUS_UP || wcd->registered)
++	mutex_lock(&wcd->init_lock);
++	if (status != SLIM_DEVICE_STATUS_UP || wcd->registered) {
++		mutex_unlock(&wcd->init_lock);
 +		return 0;
++	}
 +
 +	/* "slim-ifc-dev" like wcd9335, else the EA 00 00 e0 00 17 02 */
 +	np = of_parse_phandle(dev->of_node, "slim-ifc-dev", 0);
@@ -2613,10 +2725,18 @@ new file mode 100644
 +		ifd = wcd9306_sibling(sdev, 0);
 +	}
 +	if (IS_ERR_OR_NULL(ifd)) {
++		mutex_unlock(&wcd->init_lock);
 +		dev_err(dev, "no SLIMbus interface device\n");
 +		return -EINVAL;
 +	}
-+	return wcd9306_init(wcd, sdev, ifd, dev);
++	ret = devm_add_action_or_reset(dev, wcd9306_put_ifd, ifd);
++	if (ret) {
++		mutex_unlock(&wcd->init_lock);
++		return ret;
++	}
++	ret = wcd9306_init(wcd, sdev, ifd, dev);
++	mutex_unlock(&wcd->init_lock);
++	return ret;
 +}
 +
 +static void wcd9306_supplies_off(void *data)
@@ -2637,6 +2757,8 @@ new file mode 100644
 +		return ERR_PTR(-ENOMEM);
 +
 +	wcd->dev = dev;
++	mutex_init(&wcd->init_lock);
++	mutex_init(&wcd->slim_ch_lock);
 +	mutex_init(&wcd->clk_lock);
 +	wcd->mclk_rate = WCD9306_MCLK_9P6MHZ;
 +	for (i = 0; i < WCD9306_RX_MAX; i++) {
@@ -2739,8 +2861,6 @@ new file mode 100644
 +MODULE_DESCRIPTION("WCD9306 (tapan) SLIMbus audio codec");
 +MODULE_AUTHOR("Allan Siriani <allan@fatecpompeia.edu.br>");
 +MODULE_LICENSE("GPL");
-diff --git a/sound/soc/codecs/wcd9306.h b/sound/soc/codecs/wcd9306.h
-new file mode 100644
 --- /dev/null
 +++ b/sound/soc/codecs/wcd9306.h
 @@ -0,0 +1,520 @@
@@ -3809,7 +3929,7 @@ diff --git a/sound/soc/qcom/msm8226.c b/sound/soc/qcom/msm8226.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/soc/qcom/msm8226.c
-@@ -0,0 +1,362 @@
+@@ -0,0 +1,395 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Placa de som do MSM8226 (ex.: Motorola Moto G "falcon"): ADSP (QDSP6 via
@@ -4012,6 +4132,24 @@ new file mode 100644
 + * diferenca: com sem_codec=1 o no "codec" dos back-ends nao e lido (o
 + * codec pode nem ter driver ainda) e o dummy entra no lugar.
 + */
++static void msm8226_put_links(void *data)
++{
++	struct snd_soc_card *card = data;
++	int i;
++
++	for (i = 0; i < card->num_links; i++) {
++		struct snd_soc_dai_link *link = &card->dai_link[i];
++
++		if (link->platforms && link->platforms->of_node &&
++		    (!link->cpus || link->platforms->of_node != link->cpus->of_node))
++			of_node_put(link->platforms->of_node);
++		if (link->cpus && link->cpus->of_node)
++			of_node_put(link->cpus->of_node);
++		if (link->codecs && link->codecs != &snd_soc_dummy_dlc)
++			snd_soc_of_put_dai_link_codecs(link);
++	}
++}
++
 +static int msm8226_parse_of(struct snd_soc_card *card)
 +{
 +	struct device *dev = card->dev;
@@ -4072,7 +4210,7 @@ new file mode 100644
 +		ret = snd_soc_of_get_dlc(cpu, &args, link->cpus, 0);
 +		if (ret)
 +			return dev_err_probe(dev, ret, "%s: cpu dai\n", link->name);
-+		link->id = args.args[0];
++		link->id = args.args_count ? args.args[0] : 0;
 +
 +		if (platform) {
 +			link->platforms->of_node = of_parse_phandle(platform, "sound-dai", 0);
@@ -4145,6 +4283,11 @@ new file mode 100644
 +	snd_soc_card_set_drvdata(card, data);
 +
 +	ret = msm8226_parse_of(card);
++	if (ret) {
++		msm8226_put_links(card);
++		return ret;
++	}
++	ret = devm_add_action_or_reset(dev, msm8226_put_links, card);
 +	if (ret)
 +		return ret;
 +
@@ -4160,8 +4303,18 @@ new file mode 100644
 +};
 +MODULE_DEVICE_TABLE(of, msm8226_snd_of_match);
 +
++static void msm8226_snd_shutdown(struct platform_device *pdev)
++{
++	struct snd_soc_card *card = platform_get_drvdata(pdev);
++	struct msm8226_snd_data *data = card ? snd_soc_card_get_drvdata(card) : NULL;
++
++	if (data && data->spkr_vdd)
++		gpiod_set_value_cansleep(data->spkr_vdd, 0);
++}
++
 +static struct platform_driver msm8226_snd_driver = {
 +	.probe = msm8226_snd_probe,
++	.shutdown = msm8226_snd_shutdown,
 +	.driver = {
 +		.name = "msm8226-snd",
 +		.of_match_table = msm8226_snd_of_match,
@@ -4172,7 +4325,6 @@ new file mode 100644
 +MODULE_AUTHOR("Allan Siriani <allan@fatecpompeia.edu.br>");
 +MODULE_DESCRIPTION("Placa de som do MSM8226 (QDSP6 + WCD9306 no SLIMbus)");
 +MODULE_LICENSE("GPL");
-diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
 --- a/sound/soc/qcom/qdsp6/q6asm-dai.c
 +++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
 @@ -1201,7 +1201,33 @@
@@ -4233,19 +4385,22 @@ diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
  		break;
  	}
  	case AVCS_GET_VERSIONS_RSP: {
-@@ -128,6 +135,17 @@
+@@ -128,6 +135,20 @@
  		core->get_version_supported = true;
  		core->resp_received = true;
  
-+		{
++		if (data->payload_size >= (int)sizeof(*v)) {
++			u32 max_svcs = (data->payload_size - sizeof(*v)) /
++				       sizeof(v->svc_api_info[0]);
++			u32 nsvcs = min_t(u32, v->num_services, max_svcs);
 +			u32 i;
 +
 +			dev_info(&adev->dev, "AVCS versoes: build 0x%x, %u servicos\n",
-+				 v->build_id, v->num_services);
-+			for (i = 0; i < v->num_services; i++)
-+				dev_info(&adev->dev, "  servico 0x%x versao 0x%x\n",
-+					 v->svc_api_info[i].service_id,
-+					 v->svc_api_info[i].version);
++				 v->build_id, nsvcs);
++			for (i = 0; i < nsvcs; i++)
++				dev_dbg(&adev->dev, "  servico 0x%x versao 0x%x\n",
++					v->svc_api_info[i].service_id,
++					v->svc_api_info[i].version);
 +		}
 +
  		break;

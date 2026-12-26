@@ -34,6 +34,12 @@ jobs:
           submodules: true
           fetch-depth: 1
 
+      - name: Resolve checked-out SHAs
+        id: meta
+        run: |
+          echo "main_sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "ksha=$(git -C kernel/linux rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Verify main branch is clean (no dev-only dirs)
         run: |
           test ! -e bug-report
@@ -48,15 +54,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/local-kernel
-          key: zb501kl-kernel-v1-${{ hashFiles('.gitmodules', 'kernel/configs/**', 'kernel/patches/**') }}
+          key: zb501kl-kernel-v2-${{ steps.meta.outputs.ksha }}-${{ hashFiles('kernel/configs/**', 'kernel/patches/**', 'scripts/build-kernel.sh') }}
 
       - name: Cache downloaded Alpine userspace APKs
         uses: actions/cache@v4
         with:
           path: build/cache
-          key: zb501kl-pkg-cache-v2-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
+          key: zb501kl-pkg-cache-v3-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
           restore-keys: |
-            zb501kl-pkg-cache-v2-
+            zb501kl-pkg-cache-v3-
 
       - name: Run build-all.sh (profile=prod)
         run: |
@@ -80,7 +86,7 @@ jobs:
       - name: Upload production artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: zb501kl-prod-build-${{ github.sha }}
+          name: zb501kl-prod-build-${{ steps.meta.outputs.main_sha }}
           path: |
             out/qcom-msm8928-asus-zb501kl.dtb
             out/boot-zb501kl-prod.img
@@ -95,14 +101,19 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release delete latest-prod -y 2>/dev/null || true
-          gh release create latest-prod \
-            out/qcom-msm8928-asus-zb501kl.dtb \
-            out/boot-zb501kl-prod.img \
-            out/initramfs-zb501kl-prod.cpio.gz \
-            out/zb501kl-rootfs-prod.tar.gz \
-            out/zb501kl-pmos-prod.zip \
-            out/SHA256SUMS.txt \
-            --target main \
-            --title "ASUS ZB501KL Mainline Linux (Latest Production)" \
-            --notes "Automated production build from main (BUILD_PROFILE=prod, DEBUG_MODE=0)."
+          ASSETS=(
+            out/qcom-msm8928-asus-zb501kl.dtb
+            out/boot-zb501kl-prod.img
+            out/initramfs-zb501kl-prod.cpio.gz
+            out/zb501kl-rootfs-prod.tar.gz
+            out/zb501kl-pmos-prod.zip
+            out/SHA256SUMS.txt
+          )
+          if gh release view latest-prod >/dev/null 2>&1; then
+            gh release upload latest-prod "${ASSETS[@]}" --clobber
+          else
+            gh release create latest-prod "${ASSETS[@]}" \
+              --target main \
+              --title "ASUS ZB501KL Mainline Linux (Latest Production)" \
+              --notes "Automated production build from main (BUILD_PROFILE=prod, DEBUG_MODE=0)."
+          fi

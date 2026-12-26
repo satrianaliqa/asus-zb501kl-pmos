@@ -310,7 +310,7 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
  #define CAMIF_TIMEOUT_SLEEP_US 1000
  #define CAMIF_TIMEOUT_ALL_US 1000000
  
-@@ -268,14 +292,39 @@
+@@ -268,14 +292,45 @@
  			    1 << VFE_0_BUS_IMAGE_MASTER_n_WR_CFG_WR_PATH_SHIFT);
  }
  
@@ -329,6 +329,12 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
 +	u32 reg;
 +
 +	if (enable) {
++		if (WARN_ON(!pix || !pix->height))
++			return;
++		if (pix->height > 4096U)
++			dev_warn(vfe->camss->dev,
++				 "VFE%d: WM%u height %u clamped to 4096\n",
++				 vfe->id, wm, pix->height);
 +		/*
 +		 * bytesperline is aligned to 8 bytes (one bus word) on the RDI
 +		 * outputs, and sizeimage >= bytesperline * height.
@@ -353,7 +359,7 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
  }
  
  static void vfe_get_wm_sizes(struct v4l2_pix_format_mplane *pix, u8 plane,
-@@ -312,7 +361,7 @@
+@@ -312,7 +367,7 @@
  
  		wpl = vfe_word_per_line(pix->pixelformat, bytesperline);
  
@@ -362,7 +368,7 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
  		reg |= (height - 1) << 4;
  		reg |= wpl << 16;
  
-@@ -984,6 +1033,241 @@
+@@ -984,6 +1039,248 @@
  	.wm_set_ub_cfg = vfe_wm_set_ub_cfg,
  };
  
@@ -385,25 +391,26 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
 +		return;
 +
 +	lid = vfe->wm_output_map[wm];
-+	if (lid < VFE_LINE_RDI0 || lid > VFE_LINE_RDI2) {
++	if (lid < VFE_LINE_RDI0 || lid > VFE_LINE_PIX) {
 +		vfe_wm_set_ub_cfg(vfe, wm, offset, depth);
 +		return;
 +	}
 +
 +	/*
-+	 * On VFE 4.0, a 4-lane sensor line wider than the WM's UB depth wraps
-+	 * circularly (e.g. OV13850 4224x3136 RAW10 = 5280 B = 660 words wraps
-+	 * by +2720 B = +340 words with the static 1023/3 split). Dynamically
-+	 * allocate a non-overlapping slice sized for at least one full line
-+	 * without disturbing already active write masters.
++	 * On VFE 4.0, allocate a non-overlapping UB slice inside 0..1023 for
++	 * both RDI and PIX write masters so concurrent streams never collide.
 +	 */
-+	want = DIV_ROUND_UP(
-+		vfe->line[lid].video_out.active_fmt.fmt.pix_mp.plane_fmt[0].bytesperline,
-+		8);
-+	if (want < 316)
-+		want = 340;
-+	else
-+		want += 24;
++	if (lid >= VFE_LINE_RDI0 && lid <= VFE_LINE_RDI2) {
++		want = DIV_ROUND_UP(
++			vfe->line[lid].video_out.active_fmt.fmt.pix_mp.plane_fmt[0].bytesperline,
++			8);
++		if (want < 316)
++			want = 340;
++		else
++			want += 24;
++	} else {
++		want = depth + 1;
++	}
 +	if (want > total)
 +		want = total;
 +
@@ -468,8 +475,14 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
 +	if (best_len > 0) {
 +		offset = best_start;
 +		depth = best_len - 1;
++	} else {
++		offset = min_t(u16, offset, total - 1);
++		depth = min_t(u16, depth, total - 1 - offset);
++		dev_err(vfe->camss->dev,
++			"VFE%d: WM%u UB exhausted, clamped to %u..%u\n",
++			vfe->id, wm, offset, offset + depth);
 +	}
-+	if (best_len < want)
++	if (best_len > 0 && best_len < want)
 +		dev_warn(vfe->camss->dev,
 +			 "VFE%d: WM%u UB clamped to %u words (want %u)\n",
 +			 vfe->id, wm, best_len, want);
@@ -604,7 +617,7 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
  static void vfe_subdev_init(struct device *dev, struct vfe_device *vfe)
  {
  	vfe->isr_ops = vfe_isr_ops_gen1;
-@@ -1004,5 +1288,65 @@
+@@ -1004,5 +1301,65 @@
  	.vfe_disable = vfe_gen1_disable,
  	.vfe_enable = vfe_gen1_enable,
  	.vfe_halt = vfe_gen1_halt,

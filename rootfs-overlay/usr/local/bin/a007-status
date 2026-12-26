@@ -1,20 +1,54 @@
 #!/bin/sh
+find_iio() {
+	pat="$1"
+	for d in /sys/bus/iio/devices/iio:device*; do
+		[ -d "$d" ] || continue
+		case "$(cat "$d/name" 2>/dev/null || true)" in
+			$pat) echo "$d"; return 0 ;;
+		esac
+	done
+	echo ""
+}
+
+find_tz() {
+	target="$1"
+	for z in /sys/class/thermal/thermal_zone*; do
+		[ -d "$z" ] || continue
+		if [ "$(cat "$z/type" 2>/dev/null || true)" = "$target" ]; then
+			echo "$z"; return 0
+		fi
+	done
+	echo ""
+}
+
+VADC="$(find_iio '*vadc*')"
+IADC="$(find_iio '*iadc*')"
+TZ0="$(find_tz 'cpu0-thermal')"
+TZ1="$(find_tz 'cpu1-thermal')"
+
 echo "=== ASUS ZB501KL (A007) STATUS ==="
 echo "Host   : $(hostname) | Kernel: $(uname -r) | Uptime: $(awk '{print $1}' /proc/uptime)s"
-echo "RootFS : $(df -h / | awk 'NR==2{print $3" used / "$2" total ("$4" free, "$5")"}')"
+echo "RootFS : $(df -Ph / | awk 'NR==2{print $3" used / "$2" total ("$4" free, "$5")"}')"
 echo "Memory : $(awk '/MemAvailable/{print int($2/1024)" MB avail"}' /proc/meminfo) / $(awk '/MemTotal/{print int($2/1024)" MB total"}' /proc/meminfo)"
 echo "CPU    : $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq 2>/dev/null) kHz ($(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null))"
-BT_RAW=$(cat /sys/bus/iio/devices/iio:device0/in_temp48_input 2>/dev/null || true)
-echo "Temps  : cpu0=$(cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null)mC cpu1=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)mC die=$(cat /sys/bus/iio/devices/iio:device0/in_temp8_input 2>/dev/null)mC${BT_RAW:+ batt_raw=$BT_RAW}"
-VBAT=$(cat /sys/bus/iio/devices/iio:device0/in_voltage6_input 2>/dev/null || true)
-VBAT_RAW=$(cat /sys/bus/iio/devices/iio:device0/in_voltage6_raw 2>/dev/null || true)
-USBIN_V=$(cat /sys/bus/iio/devices/iio:device0/in_voltage0_input 2>/dev/null || true)
-IADC=$(cat /sys/bus/iio/devices/iio:device1/in_current0_raw 2>/dev/null || true)
-VMAX=$(cat /sys/class/power_supply/smbb-bif/voltage_max 2>/dev/null || true)
-echo "Power  : $(cat /sys/class/power_supply/smbb-bif/status 2>/dev/null) | limit=$(cat /sys/class/power_supply/smbb-usbin/charge_control_limit 2>/dev/null)uA | vmax=${VMAX}uV | vph=$(cat /sys/bus/iio/devices/iio:device0/in_voltage7_input 2>/dev/null)uV${VBAT:+ | vbat=${VBAT}uV}${VBAT_RAW:+ | vbat_raw=${VBAT_RAW}}${USBIN_V:+ | usbin=${USBIN_V}uV}${IADC:+ | iadc=${IADC}raw}"
-WIFI_PS=$(iw dev wlan0 get power_save 2>/dev/null | awk '{print $NF}')
+BT_TEMP=""; DIE_TEMP=""; VBAT=""; VBAT_RAW=""; VPH=""; USBIN_V=""; IADC_RAW=""
+[ -n "$VADC" ] && {
+	BT_TEMP="$(cat "$VADC/in_temp48_input" 2>/dev/null || true)"
+	DIE_TEMP="$(cat "$VADC/in_temp8_input" 2>/dev/null || true)"
+	VBAT="$(cat "$VADC/in_voltage6_input" 2>/dev/null || true)"
+	VBAT_RAW="$(cat "$VADC/in_voltage6_raw" 2>/dev/null || true)"
+	VPH="$(cat "$VADC/in_voltage7_input" 2>/dev/null || true)"
+	USBIN_V="$(cat "$VADC/in_voltage0_input" 2>/dev/null || true)"
+}
+[ -n "$IADC" ] && IADC_RAW="$(cat "$IADC/in_current0_raw" 2>/dev/null || true)"
+T0="$( [ -n "$TZ0" ] && cat "$TZ0/temp" 2>/dev/null || true )"
+T1="$( [ -n "$TZ1" ] && cat "$TZ1/temp" 2>/dev/null || true )"
+echo "Temps  : cpu0=${T0:-?}mC cpu1=${T1:-?}mC die=${DIE_TEMP:-?}mC${BT_TEMP:+ batt_temp=${BT_TEMP}mC}"
+VMAX="$(cat /sys/class/power_supply/smbb-bif/voltage_max 2>/dev/null || true)"
+echo "Power  : $(cat /sys/class/power_supply/smbb-bif/status 2>/dev/null) | limit=$(cat /sys/class/power_supply/smbb-usbin/charge_control_limit 2>/dev/null)uA | vmax=${VMAX}uV | vph=${VPH:-?}uV${VBAT:+ | vbat=${VBAT}uV}${VBAT_RAW:+ | vbat_raw=${VBAT_RAW}}${USBIN_V:+ | usbin=${USBIN_V}uV}${IADC_RAW:+ | iadc=${IADC_RAW}raw}"
+WIFI_PS="$(iw dev wlan0 get power_save 2>/dev/null | awk '{print $NF}')"
 echo "Wi-Fi  : $(ifconfig wlan0 2>/dev/null | awk '/inet addr/{print $2}') (PS=${WIFI_PS:-?}) | $(iw dev wlan0 link 2>/dev/null | grep -E 'SSID:|signal:' | tr '\n' ' ')"
-GPU_DEV=$(ls /dev/dri/renderD* 2>/dev/null | tr '\n' ' ')
+GPU_DEV="$(ls /dev/dri/renderD* 2>/dev/null | tr '\n' ' ')"
 echo "BT/GPU : BT=$(ls /sys/class/bluetooth 2>/dev/null | tr '\n' ' ') | GPU=${GPU_DEV:-none}"
 echo "eMMC   : $(ls /dev/mmcblk0p* 2>/dev/null | wc -l) partitions | SD: $(ls /dev/mmcblk1 2>/dev/null || echo none)"
-echo "GenPD  : $(grep -E '^(mdss|venus0|oxili_cx) ' /sys/kernel/debug/pm_genpd/pm_genpd_summary 2>/dev/null | awk '{print $1"="$2}' | tr '\n' ' ')"
+echo "GenPD  : $(grep -E '^(mdss|venus0|oxili_cx|camss_vfe) ' /sys/kernel/debug/pm_genpd/pm_genpd_summary 2>/dev/null | awk '{print $1"="$2}' | tr '\n' ' ')"

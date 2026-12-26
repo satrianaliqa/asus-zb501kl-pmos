@@ -34,7 +34,7 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
  obj-$(CONFIG_LEDS_CLASS_MULTICOLOR)	+= rgb/
 --- /dev/null
 +++ b/drivers/leds/leds-sky81296.c
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,362 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Skyworks SKY81296 dual-channel flash/torch LED driver (torch mode)
@@ -74,6 +74,8 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +#define SKY81296_EN_FL2_MM		BIT(4)
 +
 +#define SKY81296_MAX_BRIGHTNESS		8
++/* 250 mA combined movie-mode limit at 25 mA/step (level + 1 per active ch) */
++#define SKY81296_MAX_COMBINED_STEPS	10
 +#define SKY81296_NUM_LEDS		2
 +
 +struct sky81296;
@@ -89,6 +91,7 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +	struct gpio_desc *enable_gpio;
 +	struct mutex lock;
 +	bool powered;
++	bool shutdown;
 +	u8 enabled_mask;
 +	u8 mm_curr;
 +	struct sky81296_led leds[SKY81296_NUM_LEDS];
@@ -141,10 +144,26 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +	return rc;
 +}
 +
++static void sky81296_log_fault_locked(struct sky81296 *sky, const char *ctx)
++{
++	int fault;
++
++	if (!sky->powered)
++		return;
++	fault = i2c_smbus_read_byte_data(sky->client, SKY81296_REG_FAULT);
++	if (fault > 0)
++		dev_warn(&sky->client->dev, "SKY81296 fault during %s: %#02x\n",
++			 ctx, fault);
++}
++
 +static void sky81296_power_off_locked(struct sky81296 *sky)
 +{
-+	if (sky->powered)
++	if (sky->powered) {
++		sky81296_log_fault_locked(sky, "power-off");
 +		i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE, 0x00);
++	} else if (!sky->enable_gpio) {
++		i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE, 0x00);
++	}
 +
 +	if (sky->enable_gpio)
 +		gpiod_set_value_cansleep(sky->enable_gpio, 0);
@@ -164,54 +183,90 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +	int rc = 0;
 +
 +	mutex_lock(&sky->lock);
++	if (sky->shutdown) {
++		mutex_unlock(&sky->lock);
++		return 0;
++	}
 +
 +	if (brightness > 0) {
-+		u8 level = min_t(u32, brightness, cdev->max_brightness) - 1;
-+		u8 new_curr;
++		u8 other_bit = led->channel ? SKY81296_EN_FL1_MM : SKY81296_EN_FL2_MM;
++		u8 other_shift = led->channel ? 0 : 4;
++		u32 req_steps = min_t(u32, brightness, cdev->max_brightness);
++		u32 other_steps = (sky->enabled_mask & other_bit) ?
++			(((sky->mm_curr >> other_shift) & 0x0f) + 1) : 0;
++		u8 level, new_curr, new_mask;
++
++		if (other_steps + req_steps > SKY81296_MAX_COMBINED_STEPS) {
++			u32 allowed = SKY81296_MAX_COMBINED_STEPS > other_steps ?
++				SKY81296_MAX_COMBINED_STEPS - other_steps : 1;
++			dev_warn_ratelimited(&sky->client->dev,
++				"SKY81296 ch%u clamped %u->%u (250 mA combined cap)\n",
++				led->channel, req_steps, allowed);
++			req_steps = allowed;
++		}
++		level = req_steps - 1;
 +
 +		rc = sky81296_power_on_locked(sky);
 +		if (rc)
 +			goto out;
 +
 +		new_curr = (sky->mm_curr & ~(0x0f << shift)) | (level << shift);
++		new_mask = sky->enabled_mask | en_bit;
 +		rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_MM_CURR,
 +					       new_curr);
 +		if (rc)
 +			goto err_check_off;
-+
 +		sky->mm_curr = new_curr;
-+		sky->enabled_mask |= en_bit;
++
 +		rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE,
-+					       sky->enabled_mask);
-+		if (rc) {
-+			sky->enabled_mask &= ~en_bit;
++					       new_mask);
++		if (rc)
 +			goto err_check_off;
++		sky->enabled_mask = new_mask;
++		goto out;
++	}
++
++	{
++		u8 new_mask = sky->enabled_mask & ~en_bit;
++		u8 new_curr = sky->mm_curr & ~(0x0f << shift);
++
++		if (!new_mask) {
++			sky81296_power_off_locked(sky);
++			goto out;
 +		}
++
++		rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE,
++					       new_mask);
++		if (rc)
++			goto err_check_off;
++		sky->enabled_mask = new_mask;
++
++		rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_MM_CURR,
++					       new_curr);
++		if (!rc)
++			sky->mm_curr = new_curr;
++		else
++			sky81296_log_fault_locked(sky, "disable-curr");
 +		goto out;
 +	}
-+
-+	sky->enabled_mask &= ~en_bit;
-+	sky->mm_curr &= ~(0x0f << shift);
-+
-+	if (!sky->enabled_mask) {
-+		sky81296_power_off_locked(sky);
-+		goto out;
-+	}
-+
-+	rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE,
-+				       sky->enabled_mask);
-+	if (rc)
-+		goto err_check_off;
-+	rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_MM_CURR,
-+				       sky->mm_curr);
-+	goto out;
 +
 +err_check_off:
++	sky81296_log_fault_locked(sky, "i2c-error");
 +	if (!sky->enabled_mask)
 +		sky81296_power_off_locked(sky);
 +out:
 +	mutex_unlock(&sky->lock);
 +	return rc;
++}
++
++static void sky81296_devm_power_off(void *data)
++{
++	struct sky81296 *sky = data;
++
++	mutex_lock(&sky->lock);
++	sky->shutdown = true;
++	sky81296_power_off_locked(sky);
++	mutex_unlock(&sky->lock);
 +}
 +
 +static int sky81296_probe(struct i2c_client *client)
@@ -243,12 +298,22 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +		usleep_range(2000, 3000);
 +	}
 +	status = i2c_smbus_read_byte_data(client, SKY81296_REG_FAULT);
++	if (!sky->enable_gpio && status >= 0)
++		i2c_smbus_write_byte_data(client, SKY81296_REG_ENABLE, 0x00);
 +	if (sky->enable_gpio)
 +		gpiod_set_value_cansleep(sky->enable_gpio, 0);
 +	if (status < 0)
 +		return dev_err_probe(dev, status,
 +				     "SKY81296 did not respond at %#x\n",
 +				     client->addr);
++
++	/* Register power-off BEFORE LEDs so LIFO devres unregisters LEDs first */
++	{
++		int rc = devm_add_action_or_reset(dev, sky81296_devm_power_off, sky);
++
++		if (rc)
++			return rc;
++	}
 +
 +	for_each_available_child_of_node(dev->of_node, child) {
 +		struct led_init_data init_data = {};
@@ -261,6 +326,10 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +			dev_warn(dev, "invalid child reg %u\n", reg);
 +			continue;
 +		}
++		if (sky->leds[reg].chip) {
++			dev_warn(dev, "duplicate child reg %u\n", reg);
++			continue;
++		}
 +
 +		of_property_read_u32(child, "max-brightness", &max_br);
 +		max_br = clamp_t(u32, max_br, 1, SKY81296_MAX_BRIGHTNESS);
@@ -268,6 +337,7 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +		led = &sky->leds[reg];
 +		led->chip = sky;
 +		led->channel = reg;
++		led->cdev.flags |= LED_CORE_SUSPENDRESUME;
 +		led->cdev.max_brightness = max_br;
 +		led->cdev.brightness_set_blocking = sky81296_brightness_set;
 +
@@ -293,9 +363,7 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 +{
 +	struct sky81296 *sky = i2c_get_clientdata(client);
 +
-+	mutex_lock(&sky->lock);
-+	sky81296_power_off_locked(sky);
-+	mutex_unlock(&sky->lock);
++	sky81296_devm_power_off(sky);
 +}
 +
 +static void sky81296_shutdown(struct i2c_client *client)

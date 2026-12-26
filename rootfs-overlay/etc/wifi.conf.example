@@ -1,5 +1,5 @@
-# Copy to /etc/wifi.conf on the device and fill in your network details.
-# Never commit real credentials to git.
+# Copy to /etc/wifi.conf on the device and run: chmod 600 /etc/wifi.conf
+# Fill in your network details. Never commit real credentials to git.
 SSID="<SSID>"
 PSK="<PASSWORD>"
 COUNTRY="ID"

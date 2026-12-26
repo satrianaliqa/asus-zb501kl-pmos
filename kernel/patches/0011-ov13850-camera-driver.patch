@@ -42,7 +42,7 @@ diff --git a/drivers/media/i2c/ov13850.c b/drivers/media/i2c/ov13850.c
 new file mode 100644
 --- /dev/null
 +++ b/drivers/media/i2c/ov13850.c
-@@ -0,0 +1,1428 @@
+@@ -0,0 +1,1459 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * OmniVision OV13850 13 MP CMOS image sensor driver (2-lane CSI-2, 24 MHz XVCLK)
@@ -371,6 +371,7 @@ new file mode 100644
 + * Xclk 24Mhz
 + */
 +static const struct regval ov13850_global_regs_r2a[] = {
++	{0x0103, 0x01},
 +	{0x0300, 0x01},
 +	{0x0301, 0x00},
 +	{0x0302, 0x28},
@@ -560,7 +561,6 @@ new file mode 100644
 +	{0x536e, 0x67},
 +	{0x536f, 0x01},
 +	{0x5370, 0x4c},
-+	{0x5400, 0x00},
 +	{0x5400, 0x00},
 +	{0x5401, 0x61},
 +	{0x5402, 0x00},
@@ -787,8 +787,8 @@ new file mode 100644
 +static int ov13850_get_reso_dist(const struct ov13850_mode *mode,
 +				 struct v4l2_mbus_framefmt *framefmt)
 +{
-+	return abs(mode->width - framefmt->width) +
-+	       abs(mode->height - framefmt->height);
++	return abs_diff(mode->width, framefmt->width) +
++	       abs_diff(mode->height, framefmt->height);
 +}
 +
 +static const struct ov13850_mode *
@@ -821,6 +821,11 @@ new file mode 100644
 +
 +	mutex_lock(&ov13850->mutex);
 +
++	if (fmt->which != V4L2_SUBDEV_FORMAT_TRY && ov13850->streaming) {
++		mutex_unlock(&ov13850->mutex);
++		return -EBUSY;
++	}
++
 +	mode = ov13850_find_best_fit(fmt);
 +	fmt->format.code = MEDIA_BUS_FMT_SBGGR10_1X10;
 +	fmt->format.width = mode->width;
@@ -829,6 +834,8 @@ new file mode 100644
 +	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
 +		*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
 +	} else {
++		s64 exposure_max;
++
 +		ov13850->cur_mode = mode;
 +		h_blank = mode->hts_def - mode->width;
 +		__v4l2_ctrl_modify_range(ov13850->hblank, h_blank,
@@ -837,6 +844,13 @@ new file mode 100644
 +		__v4l2_ctrl_modify_range(ov13850->vblank, vblank_def,
 +					 OV13850_VTS_MAX - mode->height,
 +					 1, vblank_def);
++		__v4l2_ctrl_s_ctrl(ov13850->vblank, vblank_def);
++		exposure_max = mode->vts_def - 16;
++		__v4l2_ctrl_modify_range(ov13850->exposure,
++					 ov13850->exposure->minimum,
++					 exposure_max,
++					 ov13850->exposure->step,
++					 min_t(s64, mode->exp_def, exposure_max));
 +	}
 +
 +	mutex_unlock(&ov13850->mutex);
@@ -849,9 +863,10 @@ new file mode 100644
 +			   struct v4l2_subdev_format *fmt)
 +{
 +	struct ov13850 *ov13850 = to_ov13850(sd);
-+	const struct ov13850_mode *mode = ov13850->cur_mode;
++	const struct ov13850_mode *mode;
 +
 +	mutex_lock(&ov13850->mutex);
++	mode = ov13850->cur_mode;
 +	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
 +		fmt->format = *v4l2_subdev_state_get_format(sd_state,
 +							     fmt->pad);
@@ -899,23 +914,31 @@ new file mode 100644
 +				       struct v4l2_subdev_state *sd_state,
 +				       struct v4l2_subdev_frame_interval_enum *fie)
 +{
-+	if (fie->index >= ARRAY_SIZE(supported_modes))
++	struct ov13850 *ov13850 = to_ov13850(sd);
++	unsigned int i;
++
++	if (fie->index != 0 || fie->code != MEDIA_BUS_FMT_SBGGR10_1X10)
 +		return -EINVAL;
 +
-+	fie->code = MEDIA_BUS_FMT_SBGGR10_1X10;
-+	fie->width = supported_modes[fie->index].width;
-+	fie->height = supported_modes[fie->index].height;
-+	fie->interval = supported_modes[fie->index].max_fps;
-+
-+	return 0;
++	for (i = 0; i < ARRAY_SIZE(supported_modes); i++) {
++		if (fie->width == supported_modes[i].width &&
++		    fie->height == supported_modes[i].height) {
++			fie->interval = supported_modes[i].max_fps;
++			if (ov13850->num_data_lanes == 4)
++				fie->interval.denominator *= 2;
++			return 0;
++		}
++	}
++	return -EINVAL;
 +}
 +
 +static int ov13850_get_mbus_config(struct v4l2_subdev *sd,
 +				   unsigned int pad_id,
 +				   struct v4l2_mbus_config *config)
 +{
-+	config->type = V4L2_MBUS_CSI2_DPHY;
 +	struct ov13850 *ov13850 = to_ov13850(sd);
++
++	config->type = V4L2_MBUS_CSI2_DPHY;
 +
 +	config->bus.mipi_csi2.num_data_lanes = ov13850->num_data_lanes;
 +
@@ -959,9 +982,7 @@ new file mode 100644
 +	if (ret)
 +		return ret;
 +
-+	mutex_unlock(&ov13850->mutex);
-+	ret = v4l2_ctrl_handler_setup(&ov13850->ctrl_handler);
-+	mutex_lock(&ov13850->mutex);
++	ret = __v4l2_ctrl_handler_setup(&ov13850->ctrl_handler);
 +	if (ret)
 +		return ret;
 +
@@ -1034,6 +1055,8 @@ new file mode 100644
 +	ret = clk_prepare_enable(ov13850->xvclk);
 +	if (ret < 0) {
 +		dev_err(dev, "Failed to enable xvclk\n");
++		if (ov13850->power_gpio)
++			gpiod_set_value_cansleep(ov13850->power_gpio, 0);
 +		return ret;
 +	}
 +
@@ -1060,6 +1083,10 @@ new file mode 100644
 +
 +disable_clk:
 +	clk_disable_unprepare(ov13850->xvclk);
++	if (ov13850->reset_gpio)
++		gpiod_set_value_cansleep(ov13850->reset_gpio, 1);
++	if (ov13850->power_gpio)
++		gpiod_set_value_cansleep(ov13850->power_gpio, 0);
 +
 +	return ret;
 +}
@@ -1115,6 +1142,8 @@ new file mode 100644
 +}
 +
 +static const struct dev_pm_ops ov13850_pm_ops = {
++	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
++				pm_runtime_force_resume)
 +	SET_RUNTIME_PM_OPS(ov13850_runtime_suspend,
 +			   ov13850_runtime_resume, NULL)
 +};
@@ -1159,7 +1188,7 @@ new file mode 100644
 +		break;
 +	}
 +
-+	if (!pm_runtime_get_if_in_use(&client->dev))
++	if (pm_runtime_get_if_in_use(&client->dev) <= 0)
 +		return 0;
 +
 +	switch (ctrl->id) {
@@ -1175,10 +1204,12 @@ new file mode 100644
 +					OV13850_REG_VALUE_08BIT,
 +					(ctrl->val >> OV13850_GAIN_H_SHIFT) &
 +					OV13850_GAIN_H_MASK);
-+		ret |= ov13850_write_reg(ov13850->client,
-+					 OV13850_REG_GAIN_L,
-+					 OV13850_REG_VALUE_08BIT,
-+					 ctrl->val & OV13850_GAIN_L_MASK);
++		if (ret)
++			break;
++		ret = ov13850_write_reg(ov13850->client,
++					OV13850_REG_GAIN_L,
++					OV13850_REG_VALUE_08BIT,
++					ctrl->val & OV13850_GAIN_L_MASK);
 +		break;
 +	case V4L2_CID_VBLANK:
 +		ret = ov13850_write_reg(ov13850->client,
@@ -1358,10 +1389,9 @@ new file mode 100644
 +	}
 +
 +	ov13850->xvclk = devm_clk_get(dev, "xvclk");
-+	if (IS_ERR(ov13850->xvclk)) {
-+		dev_err(dev, "Failed to get xvclk\n");
-+		return -EINVAL;
-+	}
++	if (IS_ERR(ov13850->xvclk))
++		return dev_err_probe(dev, PTR_ERR(ov13850->xvclk),
++				     "Failed to get xvclk\n");
 +
 +	ov13850->power_gpio = devm_gpiod_get_optional(dev, "power",
 +						      GPIOD_OUT_LOW);
@@ -1382,10 +1412,9 @@ new file mode 100644
 +				     "Failed to get pwdn-gpios\n");
 +
 +	ret = ov13850_configure_regulators(ov13850);
-+	if (ret) {
-+		dev_err(dev, "Failed to get power regulators\n");
-+		return ret;
-+	}
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "Failed to get power regulators\n");
 +
 +	mutex_init(&ov13850->mutex);
 +
@@ -1411,19 +1440,22 @@ new file mode 100644
 +	if (ret < 0)
 +		goto err_power_off;
 +
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
 +	ret = v4l2_async_register_subdev_sensor(sd);
 +	if (ret) {
 +		dev_err(dev, "v4l2 async register subdev failed\n");
 +		goto err_clean_entity;
 +	}
 +
-+	pm_runtime_set_active(dev);
-+	pm_runtime_enable(dev);
 +	pm_runtime_idle(dev);
 +
 +	return 0;
 +
 +err_clean_entity:
++	pm_runtime_disable(dev);
++	pm_runtime_set_suspended(dev);
 +	media_entity_cleanup(&sd->entity);
 +err_power_off:
 +	__ov13850_power_off(ov13850);
@@ -1443,12 +1475,11 @@ new file mode 100644
 +	v4l2_async_unregister_subdev(sd);
 +	media_entity_cleanup(&sd->entity);
 +	v4l2_ctrl_handler_free(&ov13850->ctrl_handler);
-+	mutex_destroy(&ov13850->mutex);
-+
 +	pm_runtime_disable(&client->dev);
 +	if (!pm_runtime_status_suspended(&client->dev))
 +		__ov13850_power_off(ov13850);
 +	pm_runtime_set_suspended(&client->dev);
++	mutex_destroy(&ov13850->mutex);
 +}
 +
 +static const struct of_device_id ov13850_of_match[] = {

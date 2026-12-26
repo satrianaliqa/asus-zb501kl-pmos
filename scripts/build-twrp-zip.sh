@@ -30,10 +30,10 @@ cp -f "$BOOT_IMG" "$STAGE/boot.img"
 cp -f "$ROOTFS_TGZ" "$STAGE/rootfs.tar.gz"
 
 cat > "$STAGE/metadata.env" <<EOF
-BUILD_PROFILE=$PROFILE
-DEBUG_MODE=$DEBUG_MODE
-KERNEL_VERSION=$KVER
-GIT_SHA=$GIT_SHA
+BUILD_PROFILE="$PROFILE"
+DEBUG_MODE="$DEBUG_MODE"
+KERNEL_VERSION="$KVER"
+GIT_SHA="$GIT_SHA"
 EOF
 
 (cd "$STAGE" && sha256sum boot.img rootfs.tar.gz metadata.env > SHA256SUMS.txt)
@@ -44,7 +44,8 @@ import os, sys, zipfile
 
 stage, out_zip = sys.argv[1], sys.argv[2]
 with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_STORED) as zf:
-    for root, _, files in os.walk(stage):
+    for root, dirs, files in os.walk(stage):
+        dirs.sort()
         for name in sorted(files):
             full = os.path.join(root, name)
             arc = os.path.relpath(full, stage)

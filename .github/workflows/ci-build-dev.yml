@@ -38,6 +38,10 @@ jobs:
           submodules: true
           fetch-depth: 1
 
+      - name: Resolve kernel submodule SHA
+        id: kver
+        run: echo "sha=$(git -C kernel/linux rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Install ARMv7 cross-compile & build dependencies
         run: |
           sudo apt-get update
@@ -47,41 +51,47 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/local-kernel
-          key: zb501kl-kernel-v1-${{ hashFiles('.gitmodules', 'kernel/configs/**', 'kernel/patches/**') }}
+          key: zb501kl-kernel-v2-${{ steps.kver.outputs.sha }}-${{ hashFiles('kernel/configs/**', 'kernel/patches/**', 'scripts/build-kernel.sh') }}
 
       - name: Cache downloaded Alpine userspace APKs
         uses: actions/cache@v4
         with:
           path: build/cache
-          key: zb501kl-pkg-cache-v2-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
+          key: zb501kl-pkg-cache-v3-${{ hashFiles('scripts/fetch-packages.py', 'pmos_device/modules-initfs') }}
           restore-keys: |
-            zb501kl-pkg-cache-v2-
+            zb501kl-pkg-cache-v3-
 
       - name: Run build-all.sh (profile=dev)
+        shell: bash
         env:
           EXTRA_CMDLINE: ${{ inputs.extra_cmdline }}
           BUILD_ROOTFS: ${{ inputs.build_rootfs }}
           REFRESH_INDEX: ${{ inputs.refresh_index }}
         run: |
           chmod +x scripts/*.sh scripts/*.py
-          ARGS="--profile dev --out-dir out"
+          ARGS=(--profile dev --out-dir out)
           if [ -n "$EXTRA_CMDLINE" ]; then
-            ARGS="$ARGS --extra-cmdline \"$EXTRA_CMDLINE\""
+            ARGS+=(--extra-cmdline "$EXTRA_CMDLINE")
           fi
           if [ "$BUILD_ROOTFS" != "true" ]; then
-            ARGS="$ARGS --no-rootfs"
+            ARGS+=(--no-rootfs)
           fi
           if [ "$REFRESH_INDEX" = "true" ]; then
-            ARGS="$ARGS --refresh-index"
+            ARGS+=(--refresh-index)
           fi
-          eval "./scripts/build-all.sh $ARGS"
+          ./scripts/build-all.sh "${ARGS[@]}"
 
       - name: Verify dev build outputs
+        env:
+          BUILD_ROOTFS: ${{ inputs.build_rootfs }}
         run: |
           ls -lh out/
           test -s out/qcom-msm8928-asus-zb501kl.dtb
           test -s out/boot-zb501kl-dev.img
-          test -s out/zb501kl-pmos-dev.zip
+          if [ "$BUILD_ROOTFS" = "true" ]; then
+            test -s out/zb501kl-rootfs-dev.tar.gz
+            test -s out/zb501kl-pmos-dev.zip
+          fi
           test -s out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
 

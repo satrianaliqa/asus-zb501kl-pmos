@@ -9,33 +9,68 @@ without waking MDSS.
 
 --- a/drivers/gpu/drm/msm/adreno/adreno_device.c
 +++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
-@@ -282,6 +282,19 @@
- 	platform_device_register_full(&dummy_info);
+@@ -264,7 +264,7 @@
+ 	.unbind = adreno_unbind,
+ };
+ 
+-static void adreno_device_register_headless(void)
++static struct platform_device *adreno_device_register_headless(void)
+ {
+ 	/* on imx5, we don't have a top-level mdp/dpu node
+ 	 * this creates a dummy node for the driver for that case
+@@ -279,20 +279,51 @@
+ 		.size_data = 0,
+ 		.dma_mask = ~0,
+ 	};
+-	platform_device_register_full(&dummy_info);
++	return platform_device_register_full(&dummy_info);
  }
  
-+static bool adreno_mdss_available(void)
+-static int adreno_probe(struct platform_device *pdev)
++static void adreno_unregister_headless(void *data)
 +{
-+	struct device_node *mdss_np;
-+	bool avail = false;
-+
-+	mdss_np = of_find_compatible_node(NULL, NULL, "qcom,mdss");
-+	if (mdss_np) {
-+		avail = of_device_is_available(mdss_np);
-+		of_node_put(mdss_np);
-+	}
-+	return avail;
++	platform_device_unregister(data);
 +}
 +
- static int adreno_probe(struct platform_device *pdev)
++static bool adreno_mdss_disabled(void)
  {
++	struct device_node *mdss_np;
++	bool disabled = false;
  
-@@ -291,7 +304,8 @@
++	mdss_np = of_find_compatible_node(NULL, NULL, "qcom,mdss");
++	if (mdss_np) {
++		disabled = !of_device_is_available(mdss_np);
++		of_node_put(mdss_np);
++	}
++	return disabled;
++}
++
++static int adreno_probe(struct platform_device *pdev)
++{
+ 	int ret;
+ 
+ 	ret = component_add(&pdev->dev, &a3xx_ops);
  	if (ret)
  		return ret;
  
 -	if (of_device_is_compatible(pdev->dev.of_node, "amd,imageon"))
+-		adreno_device_register_headless();
 +	if (of_device_is_compatible(pdev->dev.of_node, "amd,imageon") ||
-+	    !adreno_mdss_available())
- 		adreno_device_register_headless();
++	    adreno_mdss_disabled()) {
++		struct platform_device *dummy = adreno_device_register_headless();
++
++		if (IS_ERR(dummy)) {
++			ret = PTR_ERR(dummy);
++			component_del(&pdev->dev, &a3xx_ops);
++			return ret;
++		}
++		ret = devm_add_action_or_reset(&pdev->dev,
++					       adreno_unregister_headless, dummy);
++		if (ret) {
++			component_del(&pdev->dev, &a3xx_ops);
++			return ret;
++		}
++	}
  
  	return 0;
+ }

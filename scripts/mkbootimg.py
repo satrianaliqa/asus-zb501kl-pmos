@@ -25,6 +25,9 @@ def main() -> None:
     p.add_argument("--output", required=True)
     args = p.parse_args()
 
+    if args.pagesize < 608 or (args.pagesize & (args.pagesize - 1)) != 0:
+        raise ValueError(f"--pagesize must be a power of 2 >= 608 (got {args.pagesize})")
+
     kernel = Path(args.kernel).read_bytes()
     ramdisk = Path(args.ramdisk).read_bytes()
     cmdline = args.cmdline.encode("utf-8")
@@ -35,6 +38,9 @@ def main() -> None:
     raddr = args.base + args.ramdisk_offset
     saddr = args.base + args.second_offset
     taddr = args.base + args.tags_offset
+    for name, val in (("kernel", kaddr), ("ramdisk", raddr), ("second", saddr), ("tags", taddr)):
+        if not (0 <= val <= 0xFFFFFFFF):
+            raise ValueError(f"{name} address out of uint32 range: {hex(val)}")
 
     sha = hashlib.sha1()
     sha.update(kernel)
