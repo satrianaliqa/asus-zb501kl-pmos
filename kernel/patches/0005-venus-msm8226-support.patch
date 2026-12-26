@@ -636,13 +636,17 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  }
  
  static int vdec_buf_init(struct vb2_buffer *vb)
-@@ -1358,12 +1377,24 @@
+@@ -1353,15 +1372,25 @@
+ 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
+ 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+ 	struct venus_buffer *buf = to_venus_buffer(vbuf);
++	bool do_release = false;
+ 
+ 	mutex_lock(&inst->lock);
  	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
  		if (!list_empty(&inst->registeredbufs))
  			list_del_init(&buf->reg_list);
 -	mutex_unlock(&inst->lock);
-+{
-+	bool do_release = false;
  
  	inst->buf_count--;
 -	if (!inst->buf_count)
@@ -659,11 +663,8 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
 +	if (do_release)
  		vdec_session_release(inst);
  }
-+}
  
- static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
- {
-@@ -1753,12 +1784,14 @@
+@@ -1753,12 +1782,14 @@
  static int vdec_close(struct file *file)
  {
  	struct venus_inst *inst = to_inst(file);
@@ -752,13 +753,17 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  }
  
  static void venc_buf_cleanup(struct vb2_buffer *vb)
-@@ -1210,10 +1217,40 @@
+@@ -1205,15 +1212,44 @@
+ 	struct venus_inst *inst = vb2_get_drv_priv(vb->vb2_queue);
+ 	struct vb2_v4l2_buffer *vbuf = to_vb2_v4l2_buffer(vb);
+ 	struct venus_buffer *buf = to_venus_buffer(vbuf);
++	bool do_release = false;
+ 
+ 	mutex_lock(&inst->lock);
  	if (vb->type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
  		if (!list_empty(&inst->registeredbufs))
  			list_del_init(&buf->reg_list);
 -	mutex_unlock(&inst->lock);
-+{
-+	bool do_release = false;
  
  	inst->buf_count--;
 -	if (!inst->buf_count)
@@ -795,7 +800,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  		venc_release_session(inst);
  }
  
-@@ -1342,7 +1379,7 @@
+@@ -1342,7 +1378,7 @@
  	.buf_cleanup = venc_buf_cleanup,
  	.buf_prepare = venus_helper_vb2_buf_prepare,
  	.start_streaming = venc_start_streaming,
@@ -804,7 +809,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  	.buf_queue = venc_vb2_buf_queue,
  };
  
-@@ -1536,11 +1573,13 @@
+@@ -1536,11 +1572,13 @@
  static int venc_close(struct file *file)
  {
  	struct venus_inst *inst = to_inst(file);
