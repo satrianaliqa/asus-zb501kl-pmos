@@ -8,7 +8,7 @@ TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
 
 --- a/drivers/leds/Kconfig
 +++ b/drivers/leds/Kconfig
-@@ -1025,6 +1025,14 @@
+@@ -1025,6 +1025,13 @@
  comment "Flash and Torch LED drivers"
  source "drivers/leds/flash/Kconfig"
  
