@@ -106,7 +106,7 @@
 - [x] **DTS-M7** (`&usb_hs_phy`): Override `qcom,init-seq = <0x0 0x44 0x1 0x68 0x2 0x22 0x3 0x0f>`.
 - [x] **DTS-M8** (`&smbb`): Tambah `qcom,disable-dc;`.
 - [x] **DTS-M9** (`sky81296`): Tambah pinctrl `sky81296_en_default` (GPIO 110 `bias-pull-down`).
-- [x] **DTS-L1/L2/L3**: Tambah `rotation`/`orientation`/`flash-leds` kamera; vendor `dt-bindings/reset/qcom,mmcc-msm8974.h` (`VENUS0_RESET`); hapus `reserved_venus_old@f500000` (hemat 5 MiB RAM) & dokumentasikan `qseecom` dalam `wcnss_region`.
+- [x] **DTS-L1/L2/L3**: Tambah `rotation`/`orientation` kamera (`flash-leds` sengaja dihilangkan — lihat temuan live `e379a59`); vendor `dt-bindings/reset/qcom,mmcc-msm8974.h` (`VENUS0_RESET`); hapus `reserved_venus_old@f500000` (hemat 5 MiB RAM) & dokumentasikan `qseecom` dalam `wcnss_region`.
 
 ---
 
@@ -143,7 +143,7 @@
 - [x] **U-M11** (`flash-smart-zip-over-ssh.sh`, `flash-via-twrp.sh`): Validasi `$ZIP_NAME`, cek ruang `/cache` dinamis, hapus ZIP setelah install, hapus IP default & `dd` redundan.
 - [x] **U-M12** (`scripts/build-all.sh`): Hapus `|| true` di `extract_apk`, `cpio -R 0:0` + `LC_ALL=C sort -z` + `gzip -n -9`, assert `modules.dep`, batas ukuran `boot.img`, fix `decompress_mod`.
 - [x] **U-M14** (`scripts/fetch-packages.py`): Split gzip dengan `zlib.decompressobj`, refresh `latest-releases.yaml`, respect `k:` priority, fail pada dep hilang.
-- [x] **U-M15** (`a007-status`, `a007-debug-dump`): `df -Ph`, deteksi dinamis `iio:device*`/`thermal_zone*`, tambah `camss_vfe`, `umask 077` & write atomik di `a007-debug-dump`.
+- [x] **U-M15** (`a007-status`, `a007-debug-dump`): `df -Ph`, deteksi dinamis `iio:device*` (`*vadc*`/`*adc@3100*`, `*iadc*`/`*adc@3600*`) & `thermal_zone*`, tambah `camss_vfe`, `umask 077` & write atomik di `a007-debug-dump`.
 - [x] **U-M16** (`ci-build-dev.yml`, `ci-build-main.yml`, `ci-sync-dev-to-main.yml`): Guard artifact zip saat `build_rootfs=false`, non-destructive `gh release upload --clobber`, perkuat syntax/blob gate & `RELEASE_TAG`.
 - [x] **U-M17** (`config/profile.main.env`, `pmos_device/kernel-cmdline.conf`): Tambah `panic=10` untuk prod headless.
 - [x] **U-L1** (`build-dtb.sh`, `build-twrp-zip.sh`, `extract-wcnss-firmware.sh`, `mkbootimg.py`, `sbin/a007-init`, `a007.conf`, `wifi.conf.example`): Cleanup `mktemp`, sort `os.walk`, validasi `--pagesize`, fix double-append `log()`, timestamp pstore, `[ -f "$s" ] && [ -x "$s" ]`, dokumentasi.
@@ -155,6 +155,24 @@
 - [x] **V-1** Seluruh 14 patch lolos `patch -p1 --fuzz=0 --dry-run` terhadap upstream `57a693c8bfc6ba8dd9f737b10b8fff2c6d3484c8`.
 - [x] **V-2** `build-dtb.sh` lolos tanpa warning baru.
 - [x] **V-3** `sh -n`, `python3 -m py_compile`, & YAML syntax check lolos semua.
-- [ ] **V-4** Commit & push ke `dev`, `CI-Build Dev` hijau, SHA256SUMS.txt semua `OK`.
-- [ ] **V-5** Flash via Smart TWRP ZIP ke `a007-wifi` berhasil & boot normal.
-- [ ] **V-6** Verifikasi live: boot health, DTS/regulator/thermal/MMC/SMBB/UART/I2C5, Venus encode + overlap stress + `rmmod`/`modprobe` (`new_bug_004`), OV13850/OV5695/DW9714/SKY81296, CPU hotplug, Wi-Fi & Tailscale.
+- [x] **V-4** Commit & push ke `dev` (`37c47c2` → `9763263` → `e379a59`), `CI-Build Dev` hijau (`#51927022348`, `#51929301347`), `SHA256SUMS.txt` semua 5/5 `OK`.
+- [x] **V-5** Flash via Smart TWRP ZIP (`STAGE_UPDATE`) ke `a007-wifi` berhasil (read-back SHA-256 `OK`, backup boot 32 MiB, ZIP dihapus otomatis oleh ORS) & boot normal ke `/bin/sh /sbin/a007-init`.
+- [x] **V-6** Verifikasi live: boot health, DTS/regulator/thermal/MMC/SMBB/UART/I2C5, Venus encode + 8× overlap stress + `rmmod`/`modprobe` (`new_bug_004`), OV13850/OV5695/DW9714/SKY81296, CPU hotplug, Wi-Fi & Tailscale.
+
+---
+
+## Hasil Verifikasi Live (`9763263` → `e379a59`)
+
+### Perbaikan Regresi yang Ditemukan saat Uji Live `9763263` (Selesai di `e379a59`)
+1. **`dts/qcom-msm8928-asus-zb501kl.dts` (`DTS-L1`):** Properti `flash-leds = <&flash_rear>/<flash_front>` menyebabkan `v4l2-async` menunggu subdev `v4l2-flash` tanpa batas (karena `leds-sky81296` adalah driver `leds-class` murni), sehingga `/dev/media0` dan `/dev/v4l-subdev*` tidak terdaftar. `flash-leds` dihapus (`rotation`, `orientation`, dan `lens-focus` tetap dipertahankan) → `/dev/media0` dan `v4l-subdev0..11` pulih 100% dengan 0 pending `v4l2-async`.
+2. **`rootfs-overlay/usr/local/bin/a007-status` (`U-M15`):** `find_iio` diperluas untuk mencocokkan `*adc@3100*` (VADC) dan `*adc@3600*` (IADC) sehingga `die_temp`, `vph_pwr`, `vbat_sns`, dan `usbin` tampil akurat (`die=47878mC`, `vph=3851748uV`, `vbat=3788229uV`, `usbin=4926680uV`).
+
+### Ringkasan Hasil Uji Live pada `a007-wifi`
+- **Boot, TWRP & Userspace:** `STAGE_UPDATE` sukses (payload & read-back boot SHA-256 `OK`, `/cache/pmos-boot-backup.img` 32 MiB, `/cache/zb501kl-pmos-dev.zip` dihapus ORS); `/proc/1/cmdline` = `/bin/sh /sbin/a007-init`; `/run` `0755`, `/run/wpa_supplicant` `0700`, `wlan0.conf` `0600`, `/run/debug-boot-snapshot.txt` `0600`; `BOOT_GUARD` disarmed setelah 25s; `/sys/fs/pstore/` kosong (log lama diarsip ke `/var/log/pstore/`); `gov=schedutil` (`300..1401.6 MHz`), `charge_control_limit=2500000uA`.
+- **DTS & Hardware:** `pm8226_l3` aktif `1287500 uV` (`1287500..1337500`); `pm8226_l16` `3000000..3300000` (0 error `l16`); `pm8226_l24` `1300000..1350000`; `cpu1-thermal` = `<&tsens 1>`, `tsens2-thermal` ada, `pm8226-thermal` `cooling-maps/map0` ada; `mmc0` HS200 `200 MHz` `8-bit` `1.80 V`; `smbb-dcin` absen; `ttyMSM0` di `f991f000` (`blsp1_uart3`); `i2c@f9927000` `disabled`; `reserved_venus_old` absen; `GenPD` idle `camss_vfe=off-0 mdss=off-0 venus0=off-0`. (`l20: voltage operation not allowed` tetap pre-existing jinak sesuai audit `04`.)
+- **Venus HW Codec (`new_bug_004`):** `640x480` (60/60 frame), `800x600`, `960x544`, `1024x768`, `1056x800`, `1280x736` encode bersih; 8× stress overlap `/dev/video4` + `kill -9`, recovery `640x480`, serta `rmmod venus_enc venus_dec venus_core && modprobe ...` + encode ulang `640x480` (30/30 frame) lulus dengan **0 baris baru di `dmesg`** (0 warning/underflow/reset failure/TLB SYNC timeout). Uji ulang `640x480` di `e379a59` juga `rc=0` (30/30 frame, 0 baris `dmesg`).
+  - *Catatan userspace:* `ffmpeg 9.1` `h264_v4l2m2m` mengalami `SIGSEGV` apabila `height % 32 != 0` (`1056x784`, `1280x720`, `640x496`) karena MSM8226 Venus menyelaraskan tinggi NV12 ke kelipatan 32 (`v4l2-ctl` langsung di `1056x784` berhasil `rc=0`). Gunakan tinggi kelipatan 32 (mis. `640x480`, `1056x800`, `1280x736`) atau pipeline `v4l2` langsung.
+- **Kamera & VCM (`e379a59`):** `pending_async_subdevices` kosong (0 pending); `/dev/media0` & `v4l-subdev0..11` aktif; `dw9714 1-000c` (`focus_absolute 0..1023`); `OV13850` `4224x3136` `tp=1` (4 frame, `66232320` B tepat, `bad_even=0`, `bad_odd=0`); `OV5695` `2592x1944` `tp=1` (4 frame, `25194240` B tepat, color bars `4.0 -> 244.2`); `camss_vfe` kembali `off-0` setelah kamera ditutup.
+- **SKY81296 (`0014`):** `white:torch-front` & `white:torch-rear` aktif, clamp gabungan 250 mA terverifikasi (`ch0 clamped 8->2`); `fault=0x1` adalah status flag awal chip (muncul sejak `probe`).
+- **CPU Hotplug (`0013`):** `cpu1`, `cpu2`, `cpu3` berhasil `off=0 on=1` melalui jalur `resuscitate` yang dirancang (0 warning/oops).
+- **Jaringan & `dmesg`:** `wlan0` (`Arrasta_LT1`, `Power save: off`), Tailscale `Running` (`Health: []`), dan **0** oops/BUG/WARNING/panic/underflow/TLB timeout/`l16`/XPU di `dmesg`.
