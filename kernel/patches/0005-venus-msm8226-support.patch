@@ -3,15 +3,17 @@ Subject: [PATCH] media: venus: full MSM8226/MSM8928 support (IOVA, TZ load, clk,
 
 Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
 - core.c: non-secure IOVA pool 0x40000000..0x7f000000, devm_ioremap() to avoid
-  -EBUSY with venus_iommu, synchronous SMMU reset cycle before resume, and
-  msm8226_res (160 MHz max, exact stock ZB501KL register presets).
+  -EBUSY with venus_iommu, synchronous SMMU reset cycle before resume (with
+  balanced refcounts, one retry on HFI resume failure, clean power-off/unwind
+  on error, and safe venus_remove() when resume fails), and msm8226_res.
 - pm_helpers.c: set core clock to 66.7 MHz min before enabling on msm8226.
 - firmware.c: clear stale PAS state with pas_shutdown(9) before pas_init_image,
   tolerate rejected PAS_MEM_SETUP (relocatable load at 0x0f000000).
 - hfi_venus.c: release VBIF AXI halt & clear stale SCIACMDARG0 on resume; guard
-  ISR while runtime-suspended.
-- vdec.c / venc.c: unlink delayed_process on cancel, skip 8x8 transform on
-  HFI 1xx, defer session release while streaming.
+  ISR while runtime-suspended; longer HFI 1xx boot timeout with diag log.
+- vdec.c / venc.c / venc_ctrls.c: unlink delayed_process on cancel, skip 8x8
+  transform on HFI 1xx, defer session release while streaming, force SPS/PPS
+  on IDR + idr_period=1 on HFI 1xx, and guard *_pm_put() when *_pm_get() fails.
 
 --- a/drivers/media/platform/qcom/venus/core.c
 +++ b/drivers/media/platform/qcom/venus/core.c
@@ -69,28 +71,60 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  
  	core->video_path = devm_of_icc_get(dev, "video-mem");
  	if (IS_ERR(core->video_path))
-@@ -561,6 +595,20 @@
+@@ -524,10 +558,12 @@
+ 
+ 	cancel_delayed_work_sync(&core->work);
+ 	ret = pm_runtime_get_sync(dev);
+-	WARN_ON(ret < 0);
+-
+-	ret = hfi_core_deinit(core, true);
+-	WARN_ON(ret);
++	if (ret < 0) {
++		dev_warn(dev, "runtime resume failed during remove: %d\n", ret);
++		pm_runtime_put_noidle(dev);
++	} else {
++		WARN_ON(hfi_core_deinit(core, true));
++	}
+ 
+ 	venus_shutdown(core);
+ 	of_platform_depopulate(dev);
+@@ -536,7 +572,8 @@
+ 
+ 	venus_remove_dynamic_nodes(core);
+ 
+-	pm_runtime_put_sync(dev);
++	if (ret >= 0)
++		pm_runtime_put_sync(dev);
+ 	pm_runtime_disable(dev);
+ 
+ 	if (pm_ops->core_put)
+@@ -561,6 +598,25 @@
  	pm_runtime_put_sync(core->dev);
  }
  
 +/* Cycle the SMMU synchronously so VENUS0_RESET is asserted before TZ resume. */
-+static void venus_msm8226_reset_block(struct venus_core *core)
++static int venus_msm8226_reset_block(struct venus_core *core)
 +{
 +	struct device_node *np = of_parse_phandle(core->dev->of_node, "iommus", 0);
 +	struct platform_device *smmu = np ? of_find_device_by_node(np) : NULL;
++	int ret = 0;
 +
 +	of_node_put(np);
 +	if (!smmu)
-+		return;
-+	if (!pm_runtime_put_sync(&smmu->dev))
-+		pm_runtime_get_sync(&smmu->dev);
++		return 0;
++	ret = pm_runtime_put_sync(&smmu->dev);
++	if (ret < 0)
++		pm_runtime_get_noresume(&smmu->dev);
++	else
++		ret = pm_runtime_get_sync(&smmu->dev);
 +	put_device(&smmu->dev);
++	return ret < 0 ? ret : 0;
 +}
 +
  static __maybe_unused int venus_runtime_suspend(struct device *dev)
  {
  	struct venus_core *core = dev_get_drvdata(dev);
-@@ -585,6 +633,9 @@
+@@ -585,6 +641,9 @@
  	if (ret)
  		goto err_video_path;
  
@@ -100,19 +134,78 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  	return ret;
  
  err_video_path:
-@@ -630,6 +681,11 @@
- 	if (ret)
+@@ -627,16 +686,64 @@
  		return ret;
  
-+	if (core->msm8226_pc) {
-+		venus_msm8226_reset_block(core);
-+		core->msm8226_pc = false;
+ 	ret = icc_set_bw(core->cpucfg_path, kbps_to_icc(1000), 0);
+-	if (ret)
++	if (ret) {
++		icc_set_bw(core->video_path, 0, 0);
+ 		return ret;
 +	}
+ 
+-	if (pm_ops->core_power) {
+-		ret = pm_ops->core_power(core, POWER_ON);
++	{
++		bool was_pc = core->msm8226_pc;
++		bool powered = false;
 +
- 	if (pm_ops->core_power) {
- 		ret = pm_ops->core_power(core, POWER_ON);
++		if (was_pc) {
++			ret = venus_msm8226_reset_block(core);
++			if (ret)
++				goto err_icc;
++			core->msm8226_pc = false;
++		}
++
++		if (pm_ops->core_power) {
++			ret = pm_ops->core_power(core, POWER_ON);
++			if (ret)
++				goto err_reset_flag;
++			powered = true;
++		}
++
++		ret = hfi_core_resume(core, false);
++		if (ret && was_pc &&
++		    of_device_is_compatible(dev->of_node, "qcom,msm8226-venus")) {
++			dev_warn(dev, "HFI resume failed (%d), retrying after SMMU reset\n",
++				 ret);
++			if (powered) {
++				pm_ops->core_power(core, POWER_OFF);
++				powered = false;
++			}
++			if (!venus_msm8226_reset_block(core)) {
++				if (pm_ops->core_power) {
++					ret = pm_ops->core_power(core, POWER_ON);
++					if (ret)
++						goto err_reset_flag;
++					powered = true;
++				}
++				ret = hfi_core_resume(core, false);
++			}
++		}
  		if (ret)
-@@ -645,6 +701,43 @@
+-			return ret;
+-	}
++			goto err_power_off;
++
++		return 0;
+ 
+-	return hfi_core_resume(core, false);
++err_power_off:
++		if (powered)
++			pm_ops->core_power(core, POWER_OFF);
++err_reset_flag:
++		if (was_pc)
++			core->msm8226_pc = true;
++err_icc:
++		icc_set_bw(core->cpucfg_path, 0, 0);
++		icc_set_bw(core->video_path, 0, 0);
++		return ret;
++	}
+ }
+ 
+ static const struct dev_pm_ops venus_pm_ops = {
+@@ -645,6 +752,43 @@
  	SET_RUNTIME_PM_OPS(venus_runtime_suspend, venus_runtime_resume, NULL)
  };
  
@@ -156,7 +249,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  static const struct freq_tbl msm8916_freq_table[] = {
  	{ 352800, 228570000 },	/* 1920x1088 @ 30 + 1280x720 @ 30 */
  	{ 244800, 160000000 },	/* 1920x1088 @ 30 */
-@@ -1058,6 +1151,7 @@
+@@ -1058,6 +1202,7 @@
  };
  
  static const struct of_device_id venus_dt_match[] = {
@@ -267,7 +360,31 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  #include <linux/device.h>
  #include <linux/dma-mapping.h>
  #include <linux/interrupt.h>
-@@ -665,6 +666,16 @@
+@@ -466,7 +467,7 @@
+ static int venus_boot_core(struct venus_hfi_device *hdev)
+ {
+ 	struct device *dev = hdev->core->dev;
+-	static const unsigned int max_tries = 100;
++	const unsigned int max_tries = IS_V1(hdev->core) ? 300 : 100;
+ 	u32 ctrl_status = 0, mask_val = 0;
+ 	unsigned int count = 0;
+ 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
+@@ -498,8 +499,13 @@
+ 		count++;
+ 	}
+ 
+-	if (count >= max_tries)
++	if (count >= max_tries) {
++		dev_err(dev, "venus boot timeout (ctrl_status=0x%x, vbif_halt=0x%x)\n",
++			ctrl_status,
++			IS_V1(hdev->core) ?
++			readl(hdev->core->vbif_base + VBIF_AXI_HALT_CTRL0) : 0);
+ 		ret = -ETIMEDOUT;
++	}
+ 
+ 	if (IS_IRIS2(hdev->core) || IS_IRIS2_1(hdev->core)) {
+ 		writel(0x1, cpu_cs_base + CPU_CS_H2XSOFTINTEN_V6);
+@@ -665,6 +671,16 @@
  	if (hdev->power_enabled)
  		return 0;
  
@@ -284,7 +401,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  	ret = venus_set_hw_state_resume(hdev->core);
  	if (ret)
  		goto err;
-@@ -1133,6 +1144,8 @@
+@@ -1133,6 +1149,8 @@
  
  	if (!hdev)
  		return IRQ_NONE;
@@ -317,7 +434,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  static void vdec_stop_streaming(struct vb2_queue *q)
  {
  	struct venus_inst *inst = vb2_get_drv_priv(q);
-@@ -1301,6 +1307,12 @@
+@@ -1301,34 +1307,42 @@
  
  unlock:
  	mutex_unlock(&inst->lock);
@@ -330,7 +447,63 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  }
  
  static void vdec_session_release(struct venus_inst *inst)
-@@ -1361,8 +1373,14 @@
+ {
+ 	struct venus_core *core = inst->core;
+-	int ret, abort = 0;
++	int pm_ret, ret, abort = 0;
+ 
+-	vdec_pm_get(inst);
++	pm_ret = vdec_pm_get(inst);
+ 
+ 	mutex_lock(&inst->lock);
+ 	inst->codec_state = VENUS_DEC_STATE_DEINIT;
+ 
+-	ret = hfi_session_stop(inst);
+-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+-	ret = hfi_session_unload_res(inst);
+-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+-	ret = venus_helper_unregister_bufs(inst);
+-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+-	ret = venus_helper_intbufs_free(inst);
+-	abort = (ret && ret != -EINVAL) ? 1 : 0;
+-	ret = hfi_session_deinit(inst);
+-	abort = (ret && ret != -EINVAL) ? 1 : 0;
++	if (!pm_ret) {
++		ret = hfi_session_stop(inst);
++		abort = (ret && ret != -EINVAL) ? 1 : 0;
++		ret = hfi_session_unload_res(inst);
++		abort = (ret && ret != -EINVAL) ? 1 : 0;
++		ret = venus_helper_unregister_bufs(inst);
++		abort = (ret && ret != -EINVAL) ? 1 : 0;
++		ret = venus_helper_intbufs_free(inst);
++		abort = (ret && ret != -EINVAL) ? 1 : 0;
++		ret = hfi_session_deinit(inst);
++		abort = (ret && ret != -EINVAL) ? 1 : 0;
+ 
+-	if (inst->session_error || test_bit(0, &core->sys_error))
+-		abort = 1;
++		if (inst->session_error || test_bit(0, &core->sys_error))
++			abort = 1;
+ 
+-	if (abort)
+-		hfi_session_abort(inst);
++		if (abort)
++			hfi_session_abort(inst);
++	}
+ 
+ 	venus_helper_free_dpb_bufs(inst);
+ 	venus_pm_load_scale(inst);
+@@ -1336,7 +1350,8 @@
+ 	mutex_unlock(&inst->lock);
+ 
+ 	venus_pm_release_core(inst);
+-	vdec_pm_put(inst, false);
++	if (!pm_ret)
++		vdec_pm_put(inst, false);
+ }
+ 
+ static int vdec_buf_init(struct vb2_buffer *vb)
+@@ -1361,8 +1376,14 @@
  	mutex_unlock(&inst->lock);
  
  	inst->buf_count--;
@@ -347,6 +520,23 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  }
  
  static void vdec_vb2_buf_queue(struct vb2_buffer *vb)
+@@ -1753,12 +1774,14 @@
+ static int vdec_close(struct file *file)
+ {
+ 	struct venus_inst *inst = to_inst(file);
++	int pm_ret;
+ 
+-	vdec_pm_get(inst);
++	pm_ret = vdec_pm_get(inst);
+ 	cancel_work_sync(&inst->delayed_process_work);
+ 	venus_close_common(inst);
+ 	ida_destroy(&inst->dpb_ids);
+-	vdec_pm_put(inst, false);
++	if (!pm_ret)
++		vdec_pm_put(inst, false);
+ 
+ 	kfree(inst);
+ 	return 0;
 --- a/drivers/media/platform/qcom/venus/venc.c
 +++ b/drivers/media/platform/qcom/venus/venc.c
 @@ -729,9 +729,11 @@
@@ -364,7 +554,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  
  		if (ctr->layer_bitrate) {
  			unsigned int i;
-@@ -766,7 +766,7 @@
+@@ -766,7 +768,7 @@
  		 * n > 1 - every n-th I-frame will be IDR frame
  		 */
  		ptype = HFI_PROPERTY_CONFIG_VENC_IDR_PERIOD;
@@ -373,7 +563,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  		ret = hfi_session_set_property(inst, ptype, &idrp);
  		if (ret)
  			return ret;
-@@ -876,7 +876,9 @@
+@@ -876,7 +878,9 @@
  	if (inst->fmt_cap->pixfmt == V4L2_PIX_FMT_H264 ||
  	    inst->fmt_cap->pixfmt == V4L2_PIX_FMT_HEVC) {
  		ptype = HFI_PROPERTY_CONFIG_VENC_SYNC_FRAME_SEQUENCE_HEADER;
@@ -384,7 +574,42 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  			en.enable = 0;
  		else
  			en.enable = 1;
-@@ -1213,8 +1217,27 @@
+@@ -1181,23 +1185,26 @@
+ 
+ static void venc_release_session(struct venus_inst *inst)
+ {
+-	int ret;
++	int pm_ret, ret;
+ 
+-	venc_pm_get(inst);
++	pm_ret = venc_pm_get(inst);
+ 
+-	mutex_lock(&inst->lock);
++	if (!pm_ret) {
++		mutex_lock(&inst->lock);
+ 
+-	ret = hfi_session_deinit(inst);
+-	if (ret || inst->session_error)
+-		hfi_session_abort(inst);
++		ret = hfi_session_deinit(inst);
++		if (ret || inst->session_error)
++			hfi_session_abort(inst);
+ 
+-	mutex_unlock(&inst->lock);
++		mutex_unlock(&inst->lock);
++	}
+ 
+ 	venus_pm_load_scale(inst);
+ 	INIT_LIST_HEAD(&inst->registeredbufs);
+ 	venus_pm_release_core(inst);
+ 
+-	venc_pm_put(inst, false);
++	if (!pm_ret)
++		venc_pm_put(inst, false);
+ }
+ 
+ static void venc_buf_cleanup(struct vb2_buffer *vb)
+@@ -1213,8 +1220,27 @@
  	mutex_unlock(&inst->lock);
  
  	inst->buf_count--;
@@ -413,7 +638,7 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  }
  
  static int venc_verify_conf(struct venus_inst *inst)
-@@ -1342,7 +1365,7 @@
+@@ -1342,7 +1368,7 @@
  	.buf_cleanup = venc_buf_cleanup,
  	.buf_prepare = venus_helper_vb2_buf_prepare,
  	.start_streaming = venc_start_streaming,
@@ -422,6 +647,22 @@ Ported for ASUS ZB501KL (MSM8928) referencing verified MSM8226 mainline fixes:
  	.buf_queue = venc_vb2_buf_queue,
  };
  
+@@ -1536,11 +1562,13 @@
+ static int venc_close(struct file *file)
+ {
+ 	struct venus_inst *inst = to_inst(file);
++	int pm_ret;
+ 
+-	venc_pm_get(inst);
++	pm_ret = venc_pm_get(inst);
+ 	venus_close_common(inst);
+ 	inst->enc_state = VENUS_ENC_STATE_DEINIT;
+-	venc_pm_put(inst, false);
++	if (!pm_ret)
++		venc_pm_put(inst, false);
+ 
+ 	kfree(inst);
+ 	return 0;
 --- a/drivers/media/platform/qcom/venus/venc_ctrls.c
 +++ b/drivers/media/platform/qcom/venus/venc_ctrls.c
 @@ -220,7 +220,9 @@

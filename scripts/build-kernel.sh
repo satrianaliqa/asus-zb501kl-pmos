@@ -53,10 +53,14 @@ grep -q "IOMMU_DMA || IOMMU_API" "$KSRC/drivers/media/platform/qcom/camss/Kconfi
 	|| { echo "ERROR: 0004-enable-venus-arm32.patch (camss) failed!" >&2; exit 1; }
 grep -q "qcom,msm8226-venus" "$KSRC/drivers/media/platform/qcom/venus/core.c" \
 	&& grep -q "IS_V1(inst->core)" "$KSRC/drivers/media/platform/qcom/venus/venc_ctrls.c" \
+	&& grep -q "retrying after SMMU reset" "$KSRC/drivers/media/platform/qcom/venus/core.c" \
+	&& grep -q "if (!pm_ret)" "$KSRC/drivers/media/platform/qcom/venus/venc.c" \
 	|| { echo "ERROR: 0005-venus-msm8226-support.patch failed!" >&2; exit 1; }
 grep -q "msm8226_gate_unused_mdss" "$KSRC/drivers/clk/qcom/mmcc-msm8974.c" \
 	|| { echo "ERROR: 0006-mmcc-msm8226-headless-mdss-gate.patch failed!" >&2; exit 1; }
 grep -q "Failed to power on iommu before ctx populate" "$KSRC/drivers/iommu/arm/arm-smmu/qcom_iommu.c" \
+	&& grep -q "block_was_reset" "$KSRC/drivers/iommu/arm/arm-smmu/qcom_iommu.c" \
+	&& grep -q "usleep_range(50, 100)" "$KSRC/drivers/iommu/arm/arm-smmu/qcom_iommu.c" \
 	|| { echo "ERROR: 0007-qcom-iommu-pm-runtime-before-populate.patch failed!" >&2; exit 1; }
 grep -q "qcom,msm8226-camss" "$KSRC/drivers/media/platform/qcom/camss/camss.c" \
 	|| { echo "ERROR: 0008-camss-msm8226-support.patch failed!" >&2; exit 1; }

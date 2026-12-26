@@ -2,11 +2,12 @@ From: satrianaliqa <satrianaliqa0805@gmail.com>
 Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_suspend, ctx_restore)
 
 1. Hold pm_runtime_get_sync() across devm_of_platform_populate() and skip
-   CB_FSR at probe on cfg-driven instances; guard qcom_iommu_fault() while
-   runtime suspended.
+   CB_FSR at probe on cfg-driven instances; guard qcom_iommu_fault() and TLB
+   invalidation/sync paths while runtime suspended or reset.
 2. Add qcom,msm8226-venus-iommu using ARM_V7S page tables (oas=32, no AFE,
    no stall, TLBIVA invalidation), optional VENUS0_RESET deassert/assert
-   across runtime resume/suspend, TZ restore_sec_cfg, and saved CB0 restore.
+   across runtime resume/suspend (with settle delay), TZ restore_sec_cfg,
+   TLB invalidate on context restore, and saved CB0 restore.
 3. Treat qcom,msm-iommu-v1-sec child contexts as secured_ctx so TZ owns them.
 
 --- a/drivers/iommu/arm/arm-smmu/qcom_iommu.c
@@ -62,17 +63,55 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  	u8			 asid;      /* asid and ctx bank # are 1:1 */
  	struct iommu_domain	*domain;
  };
-@@ -151,7 +173,8 @@
+@@ -114,9 +136,14 @@
+ static void qcom_iommu_tlb_sync(void *cookie)
+ {
+ 	struct qcom_iommu_domain *qcom_domain = cookie;
++	struct qcom_iommu_dev *qcom_iommu = qcom_domain->iommu;
+ 	struct iommu_fwspec *fwspec = qcom_domain->fwspec;
+ 	unsigned i;
+ 
++	if (qcom_iommu->cfg &&
++	    (pm_runtime_suspended(qcom_iommu->dev) || qcom_iommu->block_was_reset))
++		return;
++
+ 	for (i = 0; i < fwspec->num_ids; i++) {
+ 		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
+ 		unsigned int val, ret;
+@@ -133,9 +160,14 @@
+ static void qcom_iommu_tlb_inv_context(void *cookie)
+ {
+ 	struct qcom_iommu_domain *qcom_domain = cookie;
++	struct qcom_iommu_dev *qcom_iommu = qcom_domain->iommu;
+ 	struct iommu_fwspec *fwspec = qcom_domain->fwspec;
+ 	unsigned i;
+ 
++	if (qcom_iommu->cfg &&
++	    (pm_runtime_suspended(qcom_iommu->dev) || qcom_iommu->block_was_reset))
++		return;
++
+ 	for (i = 0; i < fwspec->num_ids; i++) {
+ 		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
+ 		iommu_writel(ctx, ARM_SMMU_CB_S1_TLBIASID, ctx->asid);
+@@ -148,10 +180,16 @@
+ 					    size_t granule, bool leaf, void *cookie)
+ {
+ 	struct qcom_iommu_domain *qcom_domain = cookie;
++	struct qcom_iommu_dev *qcom_iommu = qcom_domain->iommu;
  	struct iommu_fwspec *fwspec = qcom_domain->fwspec;
  	unsigned i, reg;
  
 -	reg = leaf ? ARM_SMMU_CB_S1_TLBIVAL : ARM_SMMU_CB_S1_TLBIVA;
-+	reg = leaf && !(qcom_domain->iommu->cfg && qcom_domain->iommu->cfg->no_leaf_tlbi) ?
++	if (qcom_iommu->cfg &&
++	    (pm_runtime_suspended(qcom_iommu->dev) || qcom_iommu->block_was_reset))
++		return;
++
++	reg = leaf && !(qcom_iommu->cfg && qcom_iommu->cfg->no_leaf_tlbi) ?
 +	      ARM_SMMU_CB_S1_TLBIVAL : ARM_SMMU_CB_S1_TLBIVA;
  
  	for (i = 0; i < fwspec->num_ids; i++) {
  		struct qcom_iommu_ctx *ctx = to_ctx(qcom_domain, fwspec->ids[i]);
-@@ -192,6 +215,10 @@
+@@ -192,6 +230,10 @@
  	u32 fsr, fsynr;
  	u64 iova;
  
@@ -83,7 +122,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  	fsr = iommu_readl(ctx, ARM_SMMU_CB_FSR);
  
  	if (!(fsr & ARM_SMMU_CB_FSR_FAULT))
-@@ -231,7 +258,7 @@
+@@ -231,7 +273,7 @@
  	pgtbl_cfg = (struct io_pgtable_cfg) {
  		.pgsize_bitmap	= qcom_iommu_ops.pgsize_bitmap,
  		.ias		= 32,
@@ -92,7 +131,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  		.tlb		= &qcom_flush_ops,
  		.iommu_dev	= qcom_iommu->dev,
  	};
-@@ -239,7 +266,8 @@
+@@ -239,7 +281,8 @@
  	qcom_domain->iommu = qcom_iommu;
  	qcom_domain->fwspec = fwspec;
  
@@ -102,7 +141,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  	if (!pgtbl_ops) {
  		dev_err(qcom_iommu->dev, "failed to allocate pagetable ops\n");
  		ret = -ENOMEM;
-@@ -276,33 +304,54 @@
+@@ -276,33 +319,54 @@
  		iommu_writel(ctx, ARM_SMMU_CB_FAR, 0);
  		iommu_writel(ctx, ARM_SMMU_CB_FSR, ARM_SMMU_CB_FSR_FAULT);
  
@@ -177,7 +216,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, reg);
  
  		ctx->domain = domain;
-@@ -701,13 +750,15 @@
+@@ -701,13 +765,15 @@
  	if (irq < 0)
  		return irq;
  
@@ -196,7 +235,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  		iommu_writel(ctx, ARM_SMMU_CB_FSR, iommu_readl(ctx, ARM_SMMU_CB_FSR));
  
  	ret = devm_request_irq(dev, irq,
-@@ -798,6 +849,7 @@
+@@ -798,6 +864,7 @@
  		return -ENOMEM;
  	qcom_iommu->max_asid = max_asid;
  	qcom_iommu->dev = dev;
@@ -204,7 +243,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  
  	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
  	if (res) {
-@@ -806,6 +858,10 @@
+@@ -806,6 +873,10 @@
  			return PTR_ERR(qcom_iommu->local_base);
  	}
  
@@ -215,7 +254,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  	clk = devm_clk_get(dev, "iface");
  	if (IS_ERR(clk)) {
  		dev_err(dev, "failed to get iface clock\n");
-@@ -845,8 +901,17 @@
+@@ -845,8 +916,17 @@
  
  	pm_runtime_enable(dev);
  
@@ -233,7 +272,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  	if (ret) {
  		dev_err(dev, "Failed to populate iommu contexts\n");
  		goto err_pm_disable;
-@@ -888,19 +953,65 @@
+@@ -888,19 +968,74 @@
  	iommu_device_unregister(&qcom_iommu->iommu);
  }
  
@@ -263,6 +302,14 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
 +		}
 +		iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR0, ctx->saved_mair0);
 +		iommu_writel(ctx, ARM_SMMU_CB_S1_MAIR1, ctx->saved_mair1);
++		iommu_writel(ctx, ARM_SMMU_CB_S1_TLBIASID, ctx->asid);
++		iommu_writel(ctx, ARM_SMMU_CB_TLBSYNC, 0);
++		{
++			u32 val;
++
++			readl_poll_timeout(ctx->base + ARM_SMMU_CB_TLBSTATUS,
++					   val, (val & 0x1) == 0, 0, 50000);
++		}
 +		iommu_writel(ctx, ARM_SMMU_CB_SCTLR, ctx->saved_sctlr);
 +	}
 +}
@@ -287,6 +334,7 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
 +	     qcom_iommu->block_was_reset)) {
 +		ret = qcom_scm_restore_sec_cfg(qcom_iommu->sec_id, 0);
 +		if (ret) {
++			dev_err(dev, "restore_sec_cfg failed: %d\n", ret);
 +			clk_bulk_disable_unprepare(CLK_NUM, qcom_iommu->clks);
 +			return ret;
 +		}
@@ -302,18 +350,21 @@ Subject: [PATCH] iommu/qcom: add qcom,msm8226-venus-iommu (ARM_V7S, reset_on_sus
  }
  
  static int __maybe_unused qcom_iommu_suspend(struct device *dev)
-@@ -909,6 +1020,10 @@
+@@ -909,6 +1044,13 @@
  
  	clk_bulk_disable_unprepare(CLK_NUM, qcom_iommu->clks);
  
 +	if (qcom_iommu->cfg && qcom_iommu->cfg->reset_on_suspend &&
-+	    qcom_iommu->rst && !reset_control_assert(qcom_iommu->rst))
++	    qcom_iommu->rst && !reset_control_assert(qcom_iommu->rst)) {
++		/* Let VENUS0_RESET settle before any synchronous resume deasserts it. */
++		usleep_range(50, 100);
 +		qcom_iommu->block_was_reset = true;
++	}
 +
  	return 0;
  }
  
-@@ -918,7 +1033,17 @@
+@@ -918,7 +1060,17 @@
  				pm_runtime_force_resume)
  };
  
