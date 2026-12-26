@@ -1,0 +1,331 @@
+From: satrianaliqa <satrianaliqa0805@gmail.com>
+Subject: [PATCH] leds: add Skyworks SKY81296 dual torch LED driver
+
+Adds an I2C torch-mode driver for the Skyworks SKY81296 dual flash LED
+controller at 0x37 on blsp1_i2c3 (ASUS ZB501KL / A007), enabled via
+TLMM GPIO 110 (active-high). Exposes independent front (FL1) and rear
+(FL2) torch LED class devices and drives enable GPIO low when both are off.
+
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -1025,6 +1025,14 @@
+ comment "Flash and Torch LED drivers"
+ source "drivers/leds/flash/Kconfig"
+ 
++config LEDS_SKY81296
++	tristate "LED support for Skyworks SKY81296 dual flash LED driver"
++	depends on I2C && LEDS_CLASS && OF && GPIOLIB
++	help
++	  Torch-mode driver for the Skyworks SKY81296 dual-channel I2C
++	  flash/torch LED driver (e.g. ASUS ZenFone Live ZB501KL).
++
+ comment "RGB LED drivers"
+ source "drivers/leds/rgb/Kconfig"
+ 
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -113,6 +113,7 @@
+ 
+ # Flash and Torch LED Drivers
+ obj-$(CONFIG_LEDS_CLASS_FLASH)		+= flash/
++obj-$(CONFIG_LEDS_SKY81296)		+= leds-sky81296.o
+ 
+ # RGB LED Drivers
+ obj-$(CONFIG_LEDS_CLASS_MULTICOLOR)	+= rgb/
+--- /dev/null
++++ b/drivers/leds/leds-sky81296.c
+@@ -0,0 +1,294 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Skyworks SKY81296 dual-channel flash/torch LED driver (torch mode)
++ *
++ * Register map verified from ASUS ZB501KL (ASUS_A007) stock kernel and live
++ * hardware testing on blsp1_i2c3 (0x37) with enable GPIO 110 (active-high):
++ *   0x00: FL1 flash current (stock init 0x0a)
++ *   0x01: FL2 flash current (stock init 0x0a)
++ *   0x02: flash config/timer (stock init 0x66)
++ *   0x03: movie/torch current (bits[3:0]=FL1, bits[7:4]=FL2)
++ *   0x04: enable (BIT(0)=FL1 movie/torch, BIT(4)=FL2 movie/torch)
++ *   0x05: fault/status (read-only)
++ *   0x06: input/misc config (stock init 0x65)
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/leds.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++
++#define SKY81296_REG_FL1_CURR		0x00
++#define SKY81296_REG_FL2_CURR		0x01
++#define SKY81296_REG_FLASH_CFG		0x02
++#define SKY81296_REG_MM_CURR		0x03
++#define SKY81296_REG_ENABLE		0x04
++#define SKY81296_REG_FAULT		0x05
++#define SKY81296_REG_CFG		0x06
++
++#define SKY81296_INIT_FL_CURR		0x0a
++#define SKY81296_INIT_FLASH_CFG		0x66
++#define SKY81296_INIT_CFG		0x65
++
++#define SKY81296_EN_FL1_MM		BIT(0)
++#define SKY81296_EN_FL2_MM		BIT(4)
++
++#define SKY81296_MAX_BRIGHTNESS		8
++#define SKY81296_NUM_LEDS		2
++
++struct sky81296;
++
++struct sky81296_led {
++	struct sky81296 *chip;
++	struct led_classdev cdev;
++	u32 channel;
++};
++
++struct sky81296 {
++	struct i2c_client *client;
++	struct gpio_desc *enable_gpio;
++	struct mutex lock;
++	bool powered;
++	u8 enabled_mask;
++	u8 mm_curr;
++	struct sky81296_led leds[SKY81296_NUM_LEDS];
++};
++
++static int sky81296_power_on_locked(struct sky81296 *sky)
++{
++	struct i2c_client *client = sky->client;
++	int rc;
++
++	if (sky->powered)
++		return 0;
++
++	if (sky->enable_gpio) {
++		gpiod_set_value_cansleep(sky->enable_gpio, 1);
++		usleep_range(2000, 3000);
++	}
++
++	rc = i2c_smbus_write_byte_data(client, SKY81296_REG_ENABLE, 0x00);
++	if (rc)
++		goto err_off;
++	rc = i2c_smbus_write_byte_data(client, SKY81296_REG_CFG,
++				       SKY81296_INIT_CFG);
++	if (rc)
++		goto err_off;
++	rc = i2c_smbus_write_byte_data(client, SKY81296_REG_FL1_CURR,
++				       SKY81296_INIT_FL_CURR);
++	if (rc)
++		goto err_off;
++	rc = i2c_smbus_write_byte_data(client, SKY81296_REG_FL2_CURR,
++				       SKY81296_INIT_FL_CURR);
++	if (rc)
++		goto err_off;
++	rc = i2c_smbus_write_byte_data(client, SKY81296_REG_FLASH_CFG,
++				       SKY81296_INIT_FLASH_CFG);
++	if (rc)
++		goto err_off;
++	rc = i2c_smbus_write_byte_data(client, SKY81296_REG_MM_CURR, 0x00);
++	if (rc)
++		goto err_off;
++
++	sky->mm_curr = 0x00;
++	sky->enabled_mask = 0x00;
++	sky->powered = true;
++	return 0;
++
++err_off:
++	if (sky->enable_gpio)
++		gpiod_set_value_cansleep(sky->enable_gpio, 0);
++	return rc;
++}
++
++static void sky81296_power_off_locked(struct sky81296 *sky)
++{
++	if (sky->powered)
++		i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE, 0x00);
++
++	if (sky->enable_gpio)
++		gpiod_set_value_cansleep(sky->enable_gpio, 0);
++
++	sky->enabled_mask = 0x00;
++	sky->mm_curr = 0x00;
++	sky->powered = false;
++}
++
++static int sky81296_brightness_set(struct led_classdev *cdev,
++				   enum led_brightness brightness)
++{
++	struct sky81296_led *led = container_of(cdev, struct sky81296_led, cdev);
++	struct sky81296 *sky = led->chip;
++	u8 en_bit = led->channel ? SKY81296_EN_FL2_MM : SKY81296_EN_FL1_MM;
++	u8 shift = led->channel ? 4 : 0;
++	int rc = 0;
++
++	mutex_lock(&sky->lock);
++
++	if (brightness > 0) {
++		u8 level = min_t(u32, brightness, cdev->max_brightness) - 1;
++		u8 new_curr;
++
++		rc = sky81296_power_on_locked(sky);
++		if (rc)
++			goto out;
++
++		new_curr = (sky->mm_curr & ~(0x0f << shift)) | (level << shift);
++		rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_MM_CURR,
++					       new_curr);
++		if (rc)
++			goto err_check_off;
++
++		sky->mm_curr = new_curr;
++		sky->enabled_mask |= en_bit;
++		rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE,
++					       sky->enabled_mask);
++		if (rc) {
++			sky->enabled_mask &= ~en_bit;
++			goto err_check_off;
++		}
++		goto out;
++	}
++
++	sky->enabled_mask &= ~en_bit;
++	sky->mm_curr &= ~(0x0f << shift);
++
++	if (!sky->enabled_mask) {
++		sky81296_power_off_locked(sky);
++		goto out;
++	}
++
++	rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_ENABLE,
++				       sky->enabled_mask);
++	if (rc)
++		goto err_check_off;
++	rc = i2c_smbus_write_byte_data(sky->client, SKY81296_REG_MM_CURR,
++				       sky->mm_curr);
++	goto out;
++
++err_check_off:
++	if (!sky->enabled_mask)
++		sky81296_power_off_locked(sky);
++out:
++	mutex_unlock(&sky->lock);
++	return rc;
++}
++
++static int sky81296_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct device_node *child;
++	struct sky81296 *sky;
++	int status, registered = 0;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
++		return -EOPNOTSUPP;
++
++	sky = devm_kzalloc(dev, sizeof(*sky), GFP_KERNEL);
++	if (!sky)
++		return -ENOMEM;
++
++	sky->client = client;
++	mutex_init(&sky->lock);
++	i2c_set_clientdata(client, sky);
++
++	sky->enable_gpio = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(sky->enable_gpio))
++		return dev_err_probe(dev, PTR_ERR(sky->enable_gpio),
++				     "failed to get enable GPIO\n");
++
++	/* Probe hardware ACK then immediately power back down */
++	if (sky->enable_gpio) {
++		gpiod_set_value_cansleep(sky->enable_gpio, 1);
++		usleep_range(2000, 3000);
++	}
++	status = i2c_smbus_read_byte_data(client, SKY81296_REG_FAULT);
++	if (sky->enable_gpio)
++		gpiod_set_value_cansleep(sky->enable_gpio, 0);
++	if (status < 0)
++		return dev_err_probe(dev, status,
++				     "SKY81296 did not respond at %#x\n",
++				     client->addr);
++
++	for_each_available_child_of_node(dev->of_node, child) {
++		struct led_init_data init_data = {};
++		struct sky81296_led *led;
++		u32 reg = 0, max_br = SKY81296_MAX_BRIGHTNESS;
++		int rc;
++
++		rc = of_property_read_u32(child, "reg", &reg);
++		if (rc || reg >= SKY81296_NUM_LEDS) {
++			dev_warn(dev, "invalid child reg %u\n", reg);
++			continue;
++		}
++
++		of_property_read_u32(child, "max-brightness", &max_br);
++		max_br = clamp_t(u32, max_br, 1, SKY81296_MAX_BRIGHTNESS);
++
++		led = &sky->leds[reg];
++		led->chip = sky;
++		led->channel = reg;
++		led->cdev.max_brightness = max_br;
++		led->cdev.brightness_set_blocking = sky81296_brightness_set;
++
++		init_data.fwnode = of_fwnode_handle(child);
++		rc = devm_led_classdev_register_ext(dev, &led->cdev, &init_data);
++		if (rc) {
++			of_node_put(child);
++			return dev_err_probe(dev, rc,
++					     "failed to register LED %u\n", reg);
++		}
++		registered++;
++	}
++
++	if (!registered)
++		return -ENODEV;
++
++	dev_info(dev, "SKY81296 dual torch LED driver ready (fault=%#02x, leds=%d)\n",
++		 status, registered);
++	return 0;
++}
++
++static void sky81296_remove(struct i2c_client *client)
++{
++	struct sky81296 *sky = i2c_get_clientdata(client);
++
++	mutex_lock(&sky->lock);
++	sky81296_power_off_locked(sky);
++	mutex_unlock(&sky->lock);
++}
++
++static void sky81296_shutdown(struct i2c_client *client)
++{
++	sky81296_remove(client);
++}
++
++static const struct i2c_device_id sky81296_i2c_id[] = {
++	{ "sky81296" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, sky81296_i2c_id);
++
++static const struct of_device_id sky81296_of_match[] = {
++	{ .compatible = "skyworks,sky81296" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sky81296_of_match);
++
++static struct i2c_driver sky81296_driver = {
++	.driver = {
++		.name = "leds-sky81296",
++		.of_match_table = sky81296_of_match,
++	},
++	.probe = sky81296_probe,
++	.remove = sky81296_remove,
++	.shutdown = sky81296_shutdown,
++	.id_table = sky81296_i2c_id,
++};
++module_i2c_driver(sky81296_driver);
++
++MODULE_DESCRIPTION("Skyworks SKY81296 dual flash/torch LED driver");
++MODULE_LICENSE("GPL");

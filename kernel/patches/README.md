@@ -4,7 +4,7 @@ Seluruh patch di bawah diterapkan otomatis dan berurutan (zero-fuzz, idempoten) 
 
 Konfigurasi tambahan ada di [`kernel/configs/zb501kl.fragment`](../configs/zb501kl.fragment).
 
-## Katalog Patch (`0001`–`0013`)
+## Katalog Patch (`0001`–`0014`)
 
 | # | File Patch | Subsistem & Target Utama | Tujuan & Hasil Terverifikasi |
 |---|---|---|---|
@@ -21,6 +21,7 @@ Konfigurasi tambahan ada di [`kernel/configs/zb501kl.fragment`](../configs/zb501
 | `0011` | `0011-ov13850-camera-driver.patch` | `drivers/media/i2c/{Kconfig,Makefile,ov13850.c}` | Driver kamera belakang **`OV13850` (13 MP)** untuk Linux `6.16` (adapted dari `rockchip-linux/kernel` `develop-6.1`), mendukung DT 2/4-lane (`0x3012 = 0x21/0x41` — berjalan **4-lane CSI-2** di ZB501KL), pixel rate dinamis, init `global_regs` saat `start_stream()`, serta fix `0x3612=0x27` pada mode `4224×3136` (`rdiff=0.00`). |
 | `0012` | `0012-drm-msm-headless-adreno.patch` | `drivers/gpu/drm/msm/adreno/adreno_device.c` | Memungkinkan `adreno_probe()` mendaftarkan dummy headless DRM master `"msm"` (seperti `amd,imageon`) ketika `qcom,mdss` dinonaktifkan. Membuka **`/dev/dri/renderD128` + `card0` (Adreno A305B)** tanpa menyalakan MDSS/LCD. |
 | `0013` | `0013-arm-qcom-platsmp-cortex-a7-hotplug.patch` | `arch/arm/mach-qcom/platsmp.c` | Memperbaiki re-online CPU sekunder (`cpu1–cpu3`) pada MSM8226/MSM8928 Cortex-A7 (karena TZ tidak punya *warm-boot entry*) dengan handshake per-CPU `qcom_cpu_wake` + `wfe()` / `dsb_sev()` yang hanya di-set saat warm re-online, lalu kembali bersih ke jalur `secondary_start_kernel()`. |
+| `0014` | `0014-leds-sky81296.patch` | `drivers/leds/{Kconfig,Makefile,leds-sky81296.c}` | Driver I2C dual flash/torch **Skyworks `SKY81296`** (`blsp1_i2c3 @ 0x37`, enable `TLMM GPIO 110` active-high). Mengekspos `/sys/class/leds/white:torch-front` (FL1) dan `/sys/class/leds/white:torch-rear` (FL2) dengan `max_brightness=8` dan otomatis menurunkan GPIO `110` ke LOW saat keduanya mati. |
 
 ## Menambah atau Menguji Patch Baru
 
