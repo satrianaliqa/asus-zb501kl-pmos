@@ -362,13 +362,125 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
  		reg |= (height - 1) << 4;
  		reg |= wpl << 16;
  
-@@ -984,6 +1033,129 @@
+@@ -984,6 +1033,241 @@
  	.wm_set_ub_cfg = vfe_wm_set_ub_cfg,
  };
  
 +/*
 + * VFE 4.0 (MSM8226) specific hooks.
 + */
++static void vfe_wm_set_ub_cfg_4_0(struct vfe_device *vfe, u8 wm,
++				  u16 offset, u16 depth)
++{
++	const u16 total = MSM_VFE_VFE0_UB_SIZE + 1; /* 1024 64-bit words */
++	struct {
++		u16 start;
++		u16 end;
++	} used[MSM_VFE_IMAGE_MASTERS_NUM];
++	enum vfe_line_id lid;
++	u16 want, best_start = 0, best_len = 0, cur = 0;
++	int nused = 0, i, j;
++
++	if (wm >= MSM_VFE_IMAGE_MASTERS_NUM)
++		return;
++
++	lid = vfe->wm_output_map[wm];
++	if (lid < VFE_LINE_RDI0 || lid > VFE_LINE_RDI2) {
++		vfe_wm_set_ub_cfg(vfe, wm, offset, depth);
++		return;
++	}
++
++	/*
++	 * On VFE 4.0, a 4-lane sensor line wider than the WM's UB depth wraps
++	 * circularly (e.g. OV13850 4224x3136 RAW10 = 5280 B = 660 words wraps
++	 * by +2720 B = +340 words with the static 1023/3 split). Dynamically
++	 * allocate a non-overlapping slice sized for at least one full line
++	 * without disturbing already active write masters.
++	 */
++	want = DIV_ROUND_UP(
++		vfe->line[lid].video_out.active_fmt.fmt.pix_mp.plane_fmt[0].bytesperline,
++		8);
++	if (want < 316)
++		want = 340;
++	else
++		want += 24;
++	if (want > total)
++		want = total;
++
++	for (i = 0; i < MSM_VFE_IMAGE_MASTERS_NUM; i++) {
++		enum vfe_line_id olid;
++		u32 reg;
++		u16 ostart, odepth, oend;
++
++		if (i == wm)
++			continue;
++		olid = vfe->wm_output_map[i];
++		if (olid < VFE_LINE_RDI0 || olid > VFE_LINE_PIX)
++			continue;
++		if (vfe->line[olid].output.state <= VFE_OUTPUT_RESERVED)
++			continue;
++
++		reg = readl_relaxed(vfe->base +
++				    VFE_0_BUS_IMAGE_MASTER_n_WR_UB_CFG(i));
++		ostart = reg >> VFE_0_BUS_IMAGE_MASTER_n_WR_UB_CFG_OFFSET_SHIFT;
++		odepth = reg & 0xffff;
++		oend = min_t(u32, total, (u32)ostart + odepth + 1);
++		if (ostart < total && oend > ostart) {
++			used[nused].start = ostart;
++			used[nused].end = oend;
++			nused++;
++		}
++	}
++
++	for (i = 0; i < nused; i++) {
++		for (j = i + 1; j < nused; j++) {
++			if (used[j].start < used[i].start) {
++				u16 ts = used[i].start, te = used[i].end;
++
++				used[i].start = used[j].start;
++				used[i].end = used[j].end;
++				used[j].start = ts;
++				used[j].end = te;
++			}
++		}
++	}
++
++	for (i = 0; i <= nused; i++) {
++		u16 gap_end = (i < nused) ? used[i].start : total;
++
++		if (gap_end > cur) {
++			u16 len = gap_end - cur;
++
++			if (len >= want) {
++				best_start = cur;
++				best_len = want;
++				break;
++			}
++			if (len > best_len) {
++				best_start = cur;
++				best_len = len;
++			}
++		}
++		if (i < nused && used[i].end > cur)
++			cur = used[i].end;
++	}
++
++	if (best_len > 0) {
++		offset = best_start;
++		depth = best_len - 1;
++	}
++	if (best_len < want)
++		dev_warn(vfe->camss->dev,
++			 "VFE%d: WM%u UB clamped to %u words (want %u)\n",
++			 vfe->id, wm, best_len, want);
++	else
++		dev_dbg(vfe->camss->dev,
++			"VFE%d: WM%u UB offset=%u depth=%u (used=%d)\n",
++			vfe->id, wm, offset, depth, nused);
++
++	vfe_wm_set_ub_cfg(vfe, wm, offset, depth);
++}
++
 +static void vfe_bus_enable_wr_if_4_0(struct vfe_device *vfe, u8 enable)
 +{
 +	if (enable)
@@ -492,7 +604,7 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
  static void vfe_subdev_init(struct device *dev, struct vfe_device *vfe)
  {
  	vfe->isr_ops = vfe_isr_ops_gen1;
-@@ -1004,5 +1176,65 @@
+@@ -1004,5 +1288,65 @@
  	.vfe_disable = vfe_gen1_disable,
  	.vfe_enable = vfe_gen1_enable,
  	.vfe_halt = vfe_gen1_halt,
@@ -533,7 +645,7 @@ siriani/revive-phone motorola-falcon patches against Linux 6.16.12):
 +	.wm_set_ping_addr = vfe_wm_set_ping_addr,
 +	.wm_set_pong_addr = vfe_wm_set_pong_addr,
 +	.wm_set_subsample = vfe_wm_set_subsample,
-+	.wm_set_ub_cfg = vfe_wm_set_ub_cfg,
++	.wm_set_ub_cfg = vfe_wm_set_ub_cfg_4_0,
 +};
 +
 +static void vfe_subdev_init_4_0(struct device *dev, struct vfe_device *vfe)
