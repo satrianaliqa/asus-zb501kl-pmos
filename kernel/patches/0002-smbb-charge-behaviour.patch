@@ -25,15 +25,19 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  
  	return IRQ_HANDLED;
  }
-@@ -390,6 +391,7 @@
+@@ -388,8 +389,10 @@
+ 	struct smbb_charger *chg = _data;
+ 
  	smbb_set_line_flag(chg, irq, STATUS_DCIN_VALID);
- 	if (!chg->dc_disabled)
+-	if (!chg->dc_disabled)
++	if (!chg->dc_disabled) {
  		power_supply_changed(chg->dc_psy);
-+	power_supply_changed(chg->bat_psy);
++		power_supply_changed(chg->bat_psy);
++	}
  
  	return IRQ_HANDLED;
  }
-@@ -406,11 +408,13 @@
+@@ -406,11 +409,13 @@
  
  	mutex_lock(&chg->statlock);
  	if (val & TEMP_STATUS_OK) {
@@ -48,20 +52,29 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  	}
  	mutex_unlock(&chg->statlock);
  
-@@ -600,20 +604,26 @@
+@@ -600,20 +605,33 @@
  	mutex_unlock(&chg->statlock);
  
  	switch (psp) {
 -	case POWER_SUPPLY_PROP_STATUS:
+-		if (status & STATUS_CHG_GONE)
 +	case POWER_SUPPLY_PROP_STATUS: {
 +		unsigned int ctrl = CTRL_EN;
++		int cret;
 +
- 		if (status & STATUS_CHG_GONE)
++		if (status & STATUS_CHG_GONE) {
  			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
- 		else if (!(status & (STATUS_DCIN_VALID | STATUS_USBIN_VALID)))
+-		else if (!(status & (STATUS_DCIN_VALID | STATUS_USBIN_VALID)))
++			break;
++		}
++		if (!(status & (STATUS_DCIN_VALID | STATUS_USBIN_VALID))) {
  			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-+		else if (!regmap_read(chg->regmap, chg->addr + SMBB_CHG_CTRL, &ctrl) &&
-+			 !(ctrl & CTRL_EN))
++			break;
++		}
++		cret = regmap_read(chg->regmap, chg->addr + SMBB_CHG_CTRL, &ctrl);
++		if (cret < 0)
++			val->intval = POWER_SUPPLY_STATUS_UNKNOWN;
++		else if (!(ctrl & CTRL_EN))
 +			val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
  		else if (status & STATUS_CHG_DONE)
  			val->intval = POWER_SUPPLY_STATUS_FULL;
@@ -79,7 +92,30 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  	case POWER_SUPPLY_PROP_HEALTH:
  		if (status & STATUS_BAT_OK)
  			val->intval = POWER_SUPPLY_HEALTH_GOOD;
-@@ -639,6 +649,9 @@
+@@ -622,14 +640,20 @@
+ 		else
+ 			val->intval = POWER_SUPPLY_HEALTH_COLD;
+ 		break;
+-	case POWER_SUPPLY_PROP_CHARGE_TYPE:
+-		if (status & STATUS_CHG_FAST)
++	case POWER_SUPPLY_PROP_CHARGE_TYPE: {
++		unsigned int ctrl = 0;
++
++		if (regmap_read(chg->regmap, chg->addr + SMBB_CHG_CTRL, &ctrl) ||
++		    !(ctrl & CTRL_EN))
++			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
++		else if (status & STATUS_CHG_FAST)
+ 			val->intval = POWER_SUPPLY_CHARGE_TYPE_FAST;
+ 		else if (status & STATUS_CHG_TRKL)
+ 			val->intval = POWER_SUPPLY_CHARGE_TYPE_TRICKLE;
+ 		else
+ 			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
+ 		break;
++	}
+ 	case POWER_SUPPLY_PROP_PRESENT:
+ 		val->intval = !!(status & STATUS_BAT_PRESENT);
+ 		break;
+@@ -639,6 +663,9 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		val->intval = chg->attr[ATTR_BAT_VMAX];
  		break;
@@ -89,7 +125,7 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  	case POWER_SUPPLY_PROP_TECHNOLOGY:
  		/* this charger is a single-cell lithium-ion battery charger
  		* only.  If you hook up some other technology, there will be
-@@ -649,6 +662,16 @@
+@@ -649,6 +676,16 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN:
  		val->intval = 3000000; /* single-cell li-ion low end */
  		break;
@@ -106,7 +142,7 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  	default:
  		rc = -EINVAL;
  		break;
-@@ -671,6 +694,16 @@
+@@ -671,6 +708,16 @@
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
  		rc = smbb_charger_attr_write(chg, ATTR_BAT_VMAX, val->intval);
  		break;
@@ -123,7 +159,7 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  	default:
  		rc = -EINVAL;
  		break;
-@@ -685,6 +718,7 @@
+@@ -685,6 +732,7 @@
  	switch (psp) {
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
@@ -131,7 +167,7 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  		return 1;
  	default:
  		return 0;
-@@ -704,8 +738,10 @@
+@@ -704,8 +752,10 @@
  	POWER_SUPPLY_PROP_CHARGE_TYPE,
  	POWER_SUPPLY_PROP_CURRENT_MAX,
  	POWER_SUPPLY_PROP_VOLTAGE_MAX,
@@ -142,7 +178,7 @@ Subject: [PATCH] power: supply: qcom_smbb: enhance status reporting, hot-flag cl
  };
  
  static const struct reg_off_mask_default {
-@@ -760,6 +796,8 @@
+@@ -760,6 +810,8 @@
  	.type = POWER_SUPPLY_TYPE_BATTERY,
  	.properties = smbb_battery_properties,
  	.num_properties = ARRAY_SIZE(smbb_battery_properties),

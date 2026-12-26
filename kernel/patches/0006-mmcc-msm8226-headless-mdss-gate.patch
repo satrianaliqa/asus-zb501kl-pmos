@@ -8,8 +8,8 @@ MDSS clocks (incl. 200 MHz mdss_mdp_clk) and mdss_gdsc stay enabled.
 Gate the 8 MDSS leaf branch clocks and collapse mdss_gdsc (0x2304)
 before qcom_cc_really_probe() with per-register logging.
 
---- a/drivers/clk/qcom/mmcc-msm8974.c	2026-12-23 19:15:24.652228827 +0700
-+++ b/drivers/clk/qcom/mmcc-msm8974.c	2026-12-23 19:15:24.692070202 +0700
+--- a/drivers/clk/qcom/mmcc-msm8974.c
++++ b/drivers/clk/qcom/mmcc-msm8974.c
 @@ -11,6 +11,7 @@
  #include <linux/module.h>
  #include <linux/of.h>
@@ -18,7 +18,7 @@ before qcom_cc_really_probe() with per-register logging.
  #include <linux/regmap.h>
  
  #include <dt-bindings/clock/qcom,mmcc-msm8974.h>
-@@ -2748,6 +2749,68 @@
+@@ -2748,6 +2749,83 @@
  	cpp_clk_src.freq_tbl = ftbl_camss_vfe_cpp_clk_msm8226;
  }
  
@@ -49,6 +49,14 @@ before qcom_cc_really_probe() with per-register logging.
 +		if (avail)
 +			return;
 +	}
++	mdss_np = of_find_compatible_node(NULL, NULL, "simple-framebuffer");
++	if (mdss_np) {
++		bool avail = of_device_is_available(mdss_np);
++
++		of_node_put(mdss_np);
++		if (avail)
++			return;
++	}
 +
 +	/*
 +	 * mmcc-msm8974 defers behind rpmcc, missing late_initcall_sync
@@ -62,13 +70,20 @@ before qcom_cc_really_probe() with per-register logging.
 +			continue;
 +		if (val & BIT(0)) {
 +			regmap_update_bits(regmap, mdss_cbcrs[i].reg, BIT(0), 0);
++			ret = regmap_read_poll_timeout(regmap, mdss_cbcrs[i].reg,
++						       val, val & BIT(31), 10, 500);
++			if (ret)
++				dev_warn(dev, "headless: %s CLK_OFF timeout (0x%08x)\n",
++					 mdss_cbcrs[i].name, val);
 +			gated++;
 +			dev_info(dev, "headless: gated %s (0x%x: 0x%08x)\n",
 +				 mdss_cbcrs[i].name, mdss_cbcrs[i].reg, val);
 +		}
 +	}
 +
-+	fsleep(100);
++	/* Clear MEM_CORE / MEM_PERIPH retention bits on mdss_mdp/lut CBCRs */
++	regmap_update_bits(regmap, 0x231c, BIT(14) | BIT(13), 0);
++	regmap_update_bits(regmap, 0x2320, BIT(14) | BIT(13), 0);
 +
 +	ret = regmap_read(regmap, 0x2304, &val);
 +	if (!ret && (val & BIT(31))) {
@@ -87,7 +102,7 @@ before qcom_cc_really_probe() with per-register logging.
  static int mmcc_msm8974_probe(struct platform_device *pdev)
  {
  	struct regmap *regmap;
-@@ -2766,6 +2829,7 @@
+@@ -2766,6 +2844,7 @@
  		clk_pll_configure_sr_hpm_lp(&mmpll3, regmap, &mmpll3_config, false);
  	} else {
  		msm8226_clock_override();

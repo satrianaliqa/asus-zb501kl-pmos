@@ -6,11 +6,47 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mkdir -p /sysroot /dev/pts /run /tmp /sys/kernel/config /sys/fs/pstore
-mount -t devpts devpts /dev/pts
-mount -t tmpfs tmpfs /run
+mount -t devpts -o gid=5,mode=620 devpts /dev/pts 2>/dev/null || mount -t devpts devpts /dev/pts
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
 mount -t tmpfs tmpfs /tmp
 mount -t configfs none /sys/kernel/config 2>/dev/null || true
 mount -t pstore pstore /sys/fs/pstore 2>/dev/null || true
+
+atomic_copy() {
+	src="$1"
+	dst="$2"
+	mode="$3"
+	tmp="${dst}.stage-new"
+	cp -f "$src" "$tmp" 2>/dev/kmsg || return 1
+	chmod "$mode" "$tmp" 2>/dev/kmsg || { rm -f "$tmp"; return 1; }
+	mv -f "$tmp" "$dst" 2>/dev/kmsg || { rm -f "$tmp"; return 1; }
+}
+
+verify_staged_sha() {
+	dir="$1"
+	[ -f "$dir/SHA256SUMS.txt" ] || return 0
+	line="$(grep 'rootfs\.tar\.gz$' "$dir/SHA256SUMS.txt" 2>/dev/null | head -n 1 || true)"
+	[ -n "$line" ] || return 0
+	expected="$(echo "$line" | awk '{print $1}')"
+	if command -v sha256sum >/dev/null 2>&1; then
+		actual="$(sha256sum "$dir/rootfs.tar.gz" 2>/dev/null | awk '{print $1}')"
+	elif command -v busybox >/dev/null 2>&1 && busybox sha256sum --help >/dev/null 2>&1; then
+		actual="$(busybox sha256sum "$dir/rootfs.tar.gz" 2>/dev/null | awk '{print $1}')"
+	else
+		return 0
+	fi
+	[ -n "$actual" ] && [ "$actual" = "$expected" ]
+}
+
+pick_init() {
+	if [ -s /sysroot/sbin/a007-init ] && [ -x /sysroot/sbin/a007-init ]; then
+		echo "/sbin/a007-init"
+	elif [ -s /sysroot/sbin/init ] && [ -x /sysroot/sbin/init ]; then
+		echo "/sbin/init"
+	else
+		echo ""
+	fi
+}
 
 echo "[initramfs] Waiting for eMMC /dev/mmcblk0p40..." > /dev/kmsg
 i=0
@@ -21,56 +57,95 @@ while [ $i -lt 30 ]; do
 done
 
 if [ -b /dev/mmcblk0p40 ]; then
-	mount -t ext4 -o rw,noatime,commit=60 /dev/mmcblk0p40 /sysroot 2>/dev/kmsg || true
-	if [ -x /sysroot/sbin/init ]; then
+	mount -t ext4 -o rw,noatime,commit=60,errors=remount-ro /dev/mmcblk0p40 /sysroot 2>/dev/kmsg \
+		|| mount -t ext4 -o rw,noatime,commit=60 /dev/mmcblk0p40 /sysroot 2>/dev/kmsg || true
+	INIT_BIN="$(pick_init)"
+	if [ -n "$INIT_BIN" ] && [ -x /sysroot/bin/sh ]; then
 		# Apply any pending STAGE_UPDATE left by TWRP update-binary on /cache (mmcblk0p38)
 		if [ -b /dev/mmcblk0p38 ]; then
 			mkdir -p /tmp/cache-mnt
 			if mount -t ext4 -o rw,noatime /dev/mmcblk0p38 /tmp/cache-mnt 2>/dev/null; then
-				if [ -s /tmp/cache-mnt/pmos-update/rootfs.tar.gz ]; then
-					echo "[initramfs] Applying staged TWRP Smart Update from /cache/pmos-update..." > /dev/kmsg
-					mkdir -p /tmp/stage-rf
-					if tar -xzf /tmp/cache-mnt/pmos-update/rootfs.tar.gz -C /tmp/stage-rf 2>/dev/kmsg; then
-						# Install new kernel modules directory (keep older dirs for rollback!)
-						if [ -d /tmp/stage-rf/lib/modules ]; then
-							mkdir -p /sysroot/lib/modules
-							for kdir in /tmp/stage-rf/lib/modules/*; do
-								[ -d "$kdir" ] || continue
-								kname="$(basename "$kdir")"
-								rm -rf "/sysroot/lib/modules/$kname"
-								cp -a "$kdir" /sysroot/lib/modules/ 2>/dev/kmsg
-								echo "[initramfs] Installed /lib/modules/$kname" > /dev/kmsg
-							done
-						fi
-						# Update core init & helper scripts (preserve ALL user configs/data!)
-						if [ -f /tmp/stage-rf/sbin/init ]; then
-							cp -f /tmp/stage-rf/sbin/init /sysroot/sbin/init
-							chmod 755 /sysroot/sbin/init
-						fi
-						mkdir -p /sysroot/usr/local/bin /sysroot/usr/bin
-						for b in a007-status wifi-connect a007-debug-dump; do
-							if [ -f "/tmp/stage-rf/usr/local/bin/$b" ]; then
-								cp -f "/tmp/stage-rf/usr/local/bin/$b" "/sysroot/usr/local/bin/$b"
-								chmod 755 "/sysroot/usr/local/bin/$b"
-								ln -sf "/usr/local/bin/$b" "/sysroot/usr/bin/$b"
-							fi
-						done
-						[ -f /tmp/stage-rf/etc/a007-build.env ] && cp -f /tmp/stage-rf/etc/a007-build.env /sysroot/etc/a007-build.env
-						rm -rf /tmp/stage-rf /tmp/cache-mnt/pmos-update
-						sync
-						echo "[initramfs] Staged Smart Update APPLIED cleanly!" > /dev/kmsg
+				UPD="/tmp/cache-mnt/pmos-update"
+				if [ -s "$UPD/rootfs.tar.gz" ]; then
+					echo "[initramfs] Verifying staged TWRP Smart Update..." > /dev/kmsg
+					if ! verify_staged_sha "$UPD"; then
+						echo "[initramfs] ERROR: Staged rootfs.tar.gz SHA-256 mismatch! Moving to pmos-update.failed" > /dev/kmsg
+						rm -rf /tmp/cache-mnt/pmos-update.failed
+						mv "$UPD" /tmp/cache-mnt/pmos-update.failed 2>/dev/null || true
 					else
-						echo "[initramfs] WARN: Failed to extract staged rootfs.tar.gz" > /dev/kmsg
-						rm -rf /tmp/stage-rf
+						echo "[initramfs] Applying staged TWRP Smart Update from /cache/pmos-update..." > /dev/kmsg
+						mkdir -p /tmp/stage-rf
+						STAGE_OK=1
+						if tar -xzf "$UPD/rootfs.tar.gz" -C /tmp/stage-rf 2>/dev/kmsg; then
+							# Install new kernel modules directory (keep older dirs for rollback!)
+							if [ -d /tmp/stage-rf/lib/modules ]; then
+								mkdir -p /sysroot/lib/modules
+								for kdir in /tmp/stage-rf/lib/modules/*; do
+									[ -d "$kdir" ] || continue
+									kname="$(basename "$kdir")"
+									rm -rf "/sysroot/lib/modules/$kname"
+									if ! cp -a "$kdir" /sysroot/lib/modules/ 2>/dev/kmsg; then
+										echo "[initramfs] ERROR: failed to copy modules for $kname" > /dev/kmsg
+										STAGE_OK=0
+									else
+										echo "[initramfs] Installed /lib/modules/$kname" > /dev/kmsg
+									fi
+								done
+							fi
+							# Atomically update /sbin/a007-init and /sbin/init (never truncate on ENOSPC!)
+							NEW_INIT=""
+							[ -s /tmp/stage-rf/sbin/a007-init ] && NEW_INIT="/tmp/stage-rf/sbin/a007-init"
+							[ -z "$NEW_INIT" ] && [ -s /tmp/stage-rf/sbin/init ] && NEW_INIT="/tmp/stage-rf/sbin/init"
+							if [ -n "$NEW_INIT" ]; then
+								atomic_copy "$NEW_INIT" /sysroot/sbin/a007-init 755 || STAGE_OK=0
+								atomic_copy "$NEW_INIT" /sysroot/sbin/init 755 || STAGE_OK=0
+							fi
+							if [ -f /tmp/stage-rf/etc/modprobe.d/msm.conf ]; then
+								mkdir -p /sysroot/etc/modprobe.d
+								atomic_copy /tmp/stage-rf/etc/modprobe.d/msm.conf /sysroot/etc/modprobe.d/msm.conf 644 || STAGE_OK=0
+							fi
+							mkdir -p /sysroot/usr/local/bin /sysroot/usr/bin
+							for b in a007-status wifi-connect; do
+								if [ -f "/tmp/stage-rf/usr/local/bin/$b" ]; then
+									atomic_copy "/tmp/stage-rf/usr/local/bin/$b" "/sysroot/usr/local/bin/$b" 755 || STAGE_OK=0
+									ln -sf "/usr/local/bin/$b" "/sysroot/usr/bin/$b"
+								fi
+							done
+							NEW_DEBUG="0"
+							if [ -f /tmp/stage-rf/etc/a007-build.env ]; then
+								grep -Eq '^DEBUG_MODE="?1"?' /tmp/stage-rf/etc/a007-build.env 2>/dev/null && NEW_DEBUG="1"
+								atomic_copy /tmp/stage-rf/etc/a007-build.env /sysroot/etc/a007-build.env 644 || STAGE_OK=0
+							fi
+							if [ "$NEW_DEBUG" = "1" ] && [ -f /tmp/stage-rf/usr/local/bin/a007-debug-dump ]; then
+								atomic_copy /tmp/stage-rf/usr/local/bin/a007-debug-dump /sysroot/usr/local/bin/a007-debug-dump 755 || STAGE_OK=0
+								ln -sf /usr/local/bin/a007-debug-dump /sysroot/usr/bin/a007-debug-dump
+							else
+								rm -f /sysroot/usr/local/bin/a007-debug-dump /sysroot/usr/bin/a007-debug-dump
+							fi
+							rm -rf /tmp/stage-rf
+							if [ "$STAGE_OK" = "1" ]; then
+								rm -rf "$UPD"
+								sync
+								echo "[initramfs] Staged Smart Update APPLIED cleanly!" > /dev/kmsg
+							else
+								echo "[initramfs] ERROR: Partial staged update failure; keeping pmos-update.failed" > /dev/kmsg
+								rm -rf /tmp/cache-mnt/pmos-update.failed
+								mv "$UPD" /tmp/cache-mnt/pmos-update.failed 2>/dev/null || true
+							fi
+						else
+							echo "[initramfs] ERROR: Failed to extract staged rootfs.tar.gz" > /dev/kmsg
+							rm -rf /tmp/stage-rf /tmp/cache-mnt/pmos-update.failed
+							mv "$UPD" /tmp/cache-mnt/pmos-update.failed 2>/dev/null || true
+						fi
 					fi
 				fi
 				umount /tmp/cache-mnt 2>/dev/null || true
 			fi
 		fi
+
 		# Dead-man's switch (dev / BOOT_GUARD=1): arm boot-recovery BCB in misc (mmcblk0p19).
-		# If kernel panics/hangs during the first 25s, next reboot automatically enters TWRP!
-		# /sbin/init clears misc once the system confirms healthy boot.
-		if [ -b /dev/mmcblk0p19 ] && { grep -q '^DEBUG_MODE=1' /sysroot/etc/a007-build.env 2>/dev/null || grep -q '^BOOT_GUARD=1' /sysroot/etc/a007.conf 2>/dev/null; }; then
+		# /sbin/a007-init disarms misc once the system confirms healthy boot for 25s.
+		if [ -b /dev/mmcblk0p19 ] && { grep -Eq '^DEBUG_MODE="?1"?' /sysroot/etc/a007-build.env 2>/dev/null || grep -Eq '^BOOT_GUARD="?1"?' /sysroot/etc/a007.conf 2>/dev/null; }; then
 			CUR_BCB=$(dd if=/dev/mmcblk0p19 bs=13 count=1 2>/dev/null || true)
 			if [ "$CUR_BCB" != "boot-recovery" ]; then
 				dd if=/dev/zero of=/tmp/bcb.bin bs=2048 count=1 2>/dev/null
@@ -80,27 +155,44 @@ if [ -b /dev/mmcblk0p40 ]; then
 				echo "[initramfs] BOOT_GUARD armed (misc=boot-recovery)" > /dev/kmsg
 			fi
 		fi
-		echo "[initramfs] Switching root to /dev/mmcblk0p40 (/sbin/init)..." > /dev/kmsg
-		umount /sys/fs/pstore /sys/kernel/config /tmp /run /dev/pts 2>/dev/null || true
-		mount --move /proc /sysroot/proc
-		mount --move /sys /sysroot/sys
-		mount --move /dev /sysroot/dev
-		exec switch_root /sysroot /sbin/init
+
+		INIT_BIN="$(pick_init)"
+		if [ -n "$INIT_BIN" ] && [ -x /sysroot/bin/sh ]; then
+			mkdir -p /sysroot/proc /sysroot/sys /sysroot/dev
+			echo "[initramfs] Switching root to /dev/mmcblk0p40 ($INIT_BIN)..." > /dev/kmsg
+			umount /sys/fs/pstore /sys/kernel/config /tmp /run /dev/pts 2>/dev/null || true
+			mount --move /proc /sysroot/proc
+			mount --move /sys /sysroot/sys
+			mount --move /dev /sysroot/dev
+			exec switch_root /sysroot "$INIT_BIN"
+		fi
 	fi
-	echo "[initramfs] /sysroot/sbin/init missing! RESCUE mode..." > /dev/kmsg
+	echo "[initramfs] /sysroot init or /bin/sh invalid/missing! RESCUE mode..." > /dev/kmsg
 	umount /sysroot 2>/dev/null || true
 else
 	echo "[initramfs] /dev/mmcblk0p40 not found! RESCUE mode..." > /dev/kmsg
 fi
 
 # === RESCUE SHELL IN RAM ===
+trap 'sync; reboot -f' TERM INT
+trap 'sync; poweroff -f' USR2 PWR
+trap 'sync; halt -f' USR1
+
 MODDIR="/lib/modules/$(uname -r)"
 [ -d "$MODDIR" ] || MODDIR="$(ls -d /lib/modules/* 2>/dev/null | head -n 1)"
 for m in libcomposite.ko u_ether.ko usb_f_rndis.ko u_serial.ko usb_f_acm.ko led-class-multicolor.ko leds-qcom-lpg.ko; do
 	[ -f "$MODDIR/$m" ] && insmod "$MODDIR/$m" 2>/dev/null || true
 done
 echo 255 > /sys/class/leds/red:indicator/brightness 2>/dev/null || true
-UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+
+# Wait up to 10s for UDC to finish deferred probe before giving up on USB rescue
+UDC=""
+j=0
+while [ $j -lt 20 ]; do
+	UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+	[ -n "$UDC" ] && break
+	sleep 0.5; j=$((j + 1))
+done
 if [ -n "$UDC" ]; then
 	G=/sys/kernel/config/usb_gadget/g1
 	mkdir -p "$G" && cd "$G"
@@ -112,9 +204,16 @@ if [ -n "$UDC" ]; then
 	echo "ASUS" > strings/0x409/manufacturer
 	echo "ZB501KL RESCUE" > strings/0x409/product
 	echo "RNDIS+ACM" > configs/c.1/strings/0x409/configuration
+	echo 500 > configs/c.1/MaxPower
 	echo "02:50:4d:4f:53:01" > functions/rndis.usb0/host_addr
 	echo "02:50:4d:4f:53:02" > functions/rndis.usb0/dev_addr
+	echo 1 > os_desc/use 2>/dev/null || true
+	echo 0xcd > os_desc/b_vendor_code 2>/dev/null || true
+	echo "MSFT100" > os_desc/qw_sign 2>/dev/null || true
+	echo "RNDIS" > functions/rndis.usb0/os_desc/interface.rndis/compatible_id 2>/dev/null || true
+	echo "5162001" > functions/rndis.usb0/os_desc/interface.rndis/sub_compatible_id 2>/dev/null || true
 	ln -sf functions/rndis.usb0 configs/c.1/
+	ln -sf configs/c.1 os_desc/ 2>/dev/null || true
 	ln -sf functions/acm.usb0 configs/c.1/
 	echo "$UDC" > UDC 2>/dev/null || true
 	cd /
@@ -122,7 +221,7 @@ fi
 sleep 1
 ifconfig lo 127.0.0.1 up 2>/dev/null || true
 ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
-command -v dnsmasq >/dev/null 2>&1 && dnsmasq --user=root --interface=usb0 --bind-interfaces --port=0 --dhcp-range=172.16.42.2,172.16.42.2,255.255.255.0,12h --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile=/run/dnsmasq.leases --pid-file=/run/dnsmasq.pid 2>/dev/null || true
+command -v dnsmasq >/dev/null 2>&1 && dnsmasq --user=root --interface=usb0 --bind-interfaces --port=0 --dhcp-range=172.16.42.2,172.16.42.20,255.255.255.0,1h --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile=/run/dnsmasq.leases --pid-file=/run/dnsmasq.pid 2>/dev/null || true
 command -v dropbear >/dev/null 2>&1 && dropbear -R -E -p 22 2>/dev/null || true
 while true; do
 	if [ -c /dev/ttyGS0 ]; then

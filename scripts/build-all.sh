@@ -11,15 +11,23 @@ KERNEL_DIR_OVERRIDE=""
 OFFLINE=0
 BUILD_ROOTFS=1
 REFRESH_INDEX=0
+MAX_BOOT_BYTES=$((32 * 1024 * 1024))
+
+need_arg() {
+	if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+		echo "ERROR: option $1 requires a value" >&2
+		exit 1
+	fi
+}
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-		--profile) PROFILE="$2"; shift 2 ;;
-		--extra-cmdline) EXTRA_CMDLINE="$2"; shift 2 ;;
-		--out-dir) OUT_DIR="$2"; shift 2 ;;
-		--cache-dir) CACHE_DIR="$2"; shift 2 ;;
-		--kernel-apk) KERNEL_APK_OVERRIDE="$2"; shift 2 ;;
-		--kernel-dir) KERNEL_DIR_OVERRIDE="$2"; shift 2 ;;
+		--profile) need_arg "$@"; PROFILE="$2"; shift 2 ;;
+		--extra-cmdline) need_arg "$@"; EXTRA_CMDLINE="$2"; shift 2 ;;
+		--out-dir) need_arg "$@"; OUT_DIR="$2"; shift 2 ;;
+		--cache-dir) need_arg "$@"; CACHE_DIR="$2"; shift 2 ;;
+		--kernel-apk) need_arg "$@"; KERNEL_APK_OVERRIDE="$2"; shift 2 ;;
+		--kernel-dir) need_arg "$@"; KERNEL_DIR_OVERRIDE="$2"; shift 2 ;;
 		--offline) OFFLINE=1; shift ;;
 		--no-rootfs) BUILD_ROOTFS=0; shift ;;
 		--refresh-index) REFRESH_INDEX=1; shift ;;
@@ -51,29 +59,43 @@ echo "=== Building ASUS ZB501KL (profile=$BUILD_PROFILE, debug=$DEBUG_MODE, offl
 # 2. Fetch or use offline cached Alpine minirootfs & userspace APKs (kernel is built from source!)
 if [ "$OFFLINE" = "1" ]; then
 	echo "Offline mode: using local cache at $CACHE (zero network calls)"
-	MINIROOTFS="$(ls "$CACHE"/alpine-minirootfs-*-armv7.tar.gz 2>/dev/null | head -n 1 || true)"
+	if [ -s "$CACHE/minirootfs-path.txt" ] && [ -f "$(cat "$CACHE/minirootfs-path.txt")" ]; then
+		MINIROOTFS="$(cat "$CACHE/minirootfs-path.txt")"
+	else
+		MINIROOTFS="$(ls -t "$CACHE"/alpine-minirootfs-*-armv7.tar.gz 2>/dev/null | head -n 1 || true)"
+	fi
 	if [ -z "$MINIROOTFS" ]; then
 		echo "ERROR: No alpine-minirootfs-*-armv7.tar.gz found in $CACHE" >&2
 		exit 1
 	fi
-	APK_LIST="$WORK/apks-manifest.txt"
-	ls "$CACHE"/apks/*.apk > "$APK_LIST" 2>/dev/null || true
+	APK_LIST="$CACHE/apks-manifest.txt"
+	INITRAMFS_APK_LIST="$CACHE/initramfs-apks-manifest.txt"
+	if [ ! -s "$APK_LIST" ]; then
+		APK_LIST="$WORK/apks-manifest.txt"
+		ls "$CACHE"/apks/*.apk > "$APK_LIST" 2>/dev/null || true
+	fi
 	if [ ! -s "$APK_LIST" ]; then
 		echo "ERROR: No cached .apk files found in $CACHE/apks/" >&2
 		exit 1
 	fi
+	if [ ! -s "$INITRAMFS_APK_LIST" ]; then
+		INITRAMFS_APK_LIST="$APK_LIST"
+	fi
 else
-	FETCH_ARGS="--cache-dir $CACHE"
-	[ "$REFRESH_INDEX" = "1" ] && FETCH_ARGS="$FETCH_ARGS --refresh-index"
-	python3 "$REPO_ROOT/scripts/fetch-packages.py" $FETCH_ARGS
+	if [ "$REFRESH_INDEX" = "1" ]; then
+		python3 "$REPO_ROOT/scripts/fetch-packages.py" --cache-dir "$CACHE" --refresh-index
+	else
+		python3 "$REPO_ROOT/scripts/fetch-packages.py" --cache-dir "$CACHE"
+	fi
 	MINIROOTFS="$(cat "$CACHE/minirootfs-path.txt")"
 	APK_LIST="$CACHE/apks-manifest.txt"
+	INITRAMFS_APK_LIST="$CACHE/initramfs-apks-manifest.txt"
 fi
 
 # 3. Prepare kernel binary + modules (default: build from source in kernel/linux!)
 if [ -n "$KERNEL_APK_OVERRIDE" ]; then
 	echo "Using local kernel APK override: $KERNEL_APK_OVERRIDE"
-	tar -xzf "$KERNEL_APK_OVERRIDE" -C "$WORK/kernel" 2>/dev/null || true
+	tar -xzf "$KERNEL_APK_OVERRIDE" -C "$WORK/kernel"
 	KVER="$(ls "$WORK/kernel/usr/lib/modules" | head -n 1)"
 else
 	KDIR="${KERNEL_DIR_OVERRIDE:-$REPO_ROOT/build/local-kernel}"
@@ -111,11 +133,9 @@ decompress_mod() {
 	src_dir="$1"
 	dst_dir="$2"
 	name="$3"
-	found="$(find "$src_dir" -name "${name}.ko.zst" -o -name "${name}.ko" | head -n 1 || true)"
-	if [ -z "$found" ]; then
-		alt="$(echo "$name" | tr '_' '-')"
-		found="$(find "$src_dir" -name "${alt}.ko.zst" -o -name "${alt}.ko" | head -n 1 || true)"
-	fi
+	alt_hy="$(echo "$name" | tr '_' '-')"
+	alt_us="$(echo "$name" | tr '-' '_')"
+	found="$(find "$src_dir" \( -name "${name}.ko.zst" -o -name "${name}.ko" -o -name "${alt_hy}.ko.zst" -o -name "${alt_hy}.ko" -o -name "${alt_us}.ko.zst" -o -name "${alt_us}.ko" \) | head -n 1 || true)"
 	if [ -z "$found" ]; then
 		echo "WARN: module not found: $name"
 		return 0
@@ -127,33 +147,51 @@ decompress_mod() {
 	esac
 }
 
-# Helper to extract only needed APK contents (skips .PKGINFO/.SIGN.*)
+# Helper to extract APK data members cleanly (fails on truncated/corrupt APK)
 extract_apk() {
 	apk_file="$1"
 	dst="$2"
-	tar -xzf "$apk_file" --exclude='.PKGINFO' --exclude='.SIGN.*' --exclude='.pre-*' --exclude='.post-*' --exclude='.trigger' -C "$dst" 2>/dev/null || true
+	python3 - "$apk_file" "$dst" <<'PY'
+import sys, tarfile, zlib
+apk_path, dst_dir = sys.argv[1], sys.argv[2]
+raw = open(apk_path, "rb").read()
+members = []
+rem = raw
+while rem:
+    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    chunk = d.decompress(rem)
+    if not d.eof:
+        raise RuntimeError(f"Truncated gzip member in {apk_path}")
+    members.append(chunk)
+    rem = d.unused_data
+# Data archive is the last gzip stream in signed/unsigned v2 APKs
+import io
+with tarfile.open(fileobj=io.BytesIO(members[-1]), mode="r:") as tf:
+    to_extract = [
+        m for m in tf.getmembers()
+        if not m.name.startswith((".PKGINFO", ".SIGN.", ".pre-", ".post-", ".trigger"))
+    ]
+    tf.extractall(path=dst_dir, members=to_extract, filter="fully_trusted")
+PY
 }
 
-# Helper to set root password to "pmos" using SHA-512 crypt (via python3)
+# Helper to set root password using random-salted SHA-512 crypt (or ROOT_PW_HASH override)
 set_default_root_pw() {
 	shadow="$1/etc/shadow"
 	[ -f "$shadow" ] || return 0
-	HASH="$(python3 -c '
-import hashlib, base64, os, sys
-try:
-    import crypt
-    print(crypt.crypt("pmos", crypt.mksalt(crypt.METHOD_SHA512)))
-except Exception:
-    # Fallback precomputed SHA-512 crypt for "pmos"
-    print("$6$zb501klpmos0000$2y8dI2rK9B8b3uE0vV1gA1nQ4M7pX6wZ9cR5tY3uI0oP2aS4dF6gH8jK0lM2nB4vC6xZ8qW1eR3tY5uI7oP.")
-')"
-	# Verify hash works; if fallback was hit, use openssl passwd -6 when available
-	if command -v openssl >/dev/null 2>&1; then
-		HASH="$(openssl passwd -6 -salt zb501kl "pmos")"
+	if [ -n "${ROOT_PW_HASH:-}" ]; then
+		HASH="$ROOT_PW_HASH"
+	elif command -v openssl >/dev/null 2>&1; then
+		HASH="$(openssl passwd -6 "${ROOT_PW:-pmos}")"
+	else
+		HASH="$(python3 -c 'import crypt, os; print(crypt.crypt(os.environ.get("ROOT_PW","pmos"), crypt.mksalt(crypt.METHOD_SHA512)))')" \
+			|| { echo "ERROR: openssl (or python crypt) is required to generate root password hash!" >&2; exit 1; }
 	fi
 	python3 - "$shadow" "$HASH" <<'PY'
 import sys
 path, h = sys.argv[1], sys.argv[2]
+if not h.startswith("$6$") and not h.startswith("$y$"):
+    raise RuntimeError(f"Refusing invalid shadow hash format: {h[:10]}...")
 lines = open(path, "r", encoding="utf-8").read().splitlines()
 out = []
 found = False
@@ -172,26 +210,25 @@ PY
 	chmod 640 "$shadow"
 }
 
-# 5. Build unbrickable switch-root + rescue initramfs
+# 5. Build unbrickable switch-root + rescue initramfs (using resolved manifest)
 IR="$WORK/initramfs"
 tar -xzf "$MINIROOTFS" -C "$IR"
-for apk in "$CACHE"/apks/dropbear-*.apk "$CACHE"/apks/dnsmasq-*.apk "$CACHE"/apks/libcrypto3-*.apk "$CACHE"/apks/zlib-*.apk "$CACHE"/apks/skalibs-libs-*.apk "$CACHE"/apks/utmps-libs-*.apk; do
+while IFS= read -r apk; do
 	[ -f "$apk" ] && extract_apk "$apk" "$IR"
-done
+done < "$INITRAMFS_APK_LIST"
 mkdir -p "$IR/lib/modules/$KVER" "$IR/etc/dropbear"
 for m in libcomposite u_ether usb_f_rndis u_serial usb_f_acm led-class-multicolor leds-qcom-lpg; do
 	decompress_mod "$WORK/kernel/usr/lib/modules/$KVER" "$IR/lib/modules/$KVER" "$m"
 done
-# Update rescue initramfs module path dynamically for any kernel version
-sed "s|MODDIR=/lib/modules/6.16.12|MODDIR=/lib/modules/$KVER|g" "$REPO_ROOT/initramfs-overlay/init" > "$IR/init"
+cp -f "$REPO_ROOT/initramfs-overlay/init" "$IR/init"
 chmod 755 "$IR/init"
 set_default_root_pw "$IR"
 
 INITRAMFS_OUT="$OUT_DIR/initramfs-zb501kl-${BUILD_PROFILE}.cpio.gz"
-(cd "$IR" && find . -print0 | cpio --null -o --format=newc 2>/dev/null | gzip -9 > "$INITRAMFS_OUT")
+(cd "$IR" && find . -print0 | LC_ALL=C sort -z | cpio --null -o -R 0:0 --format=newc 2>/dev/null | gzip -n -9 > "$INITRAMFS_OUT")
 echo "Built initramfs: $INITRAMFS_OUT ($(wc -c < "$INITRAMFS_OUT") bytes)"
 
-# 6. Build Android boot image
+# 6. Build Android boot image & verify it fits inside the 32 MiB boot partition
 BOOT_OUT="$OUT_DIR/boot-zb501kl-${BUILD_PROFILE}.img"
 python3 "$REPO_ROOT/scripts/mkbootimg.py" \
 	--kernel "$ZIMAGE_DTB" \
@@ -205,6 +242,12 @@ python3 "$REPO_ROOT/scripts/mkbootimg.py" \
 	--pagesize 2048 \
 	--output "$BOOT_OUT"
 
+BOOT_SZ="$(wc -c < "$BOOT_OUT")"
+if [ "$BOOT_SZ" -gt "$MAX_BOOT_BYTES" ]; then
+	echo "ERROR: $BOOT_OUT ($BOOT_SZ B) exceeds 32 MiB boot partition limit!" >&2
+	exit 1
+fi
+
 # 7. Build RootFS tarball
 if [ "$BUILD_ROOTFS" = "1" ]; then
 	RF="$WORK/rootfs"
@@ -217,19 +260,23 @@ if [ "$BUILD_ROOTFS" = "1" ]; then
 	mkdir -p "$RF/lib/modules" "$RF/usr/lib"
 	cp -a "$WORK/kernel/usr/lib/modules/$KVER" "$RF/lib/modules/"
 	if command -v depmod >/dev/null 2>&1; then
-		depmod -b "$RF" "$KVER" 2>/dev/null || echo "WARN: host depmod returned non-zero"
+		depmod -b "$RF" "$KVER"
+	else
+		echo "ERROR: depmod is required to generate modules.dep!" >&2
+		exit 1
 	fi
+	[ -s "$RF/lib/modules/$KVER/modules.dep" ] || { echo "ERROR: modules.dep is missing/empty after depmod!" >&2; exit 1; }
 
-	# Decompress core modules used directly by /sbin/init
+	# Decompress core modules used directly by /sbin/a007-init
 	for m in $(grep -v '^[[:space:]]*#' "$REPO_ROOT/pmos_device/modules-initfs" | grep -v '^[[:space:]]*$'); do
 		decompress_mod "$RF/lib/modules/$KVER" "$RF/lib/modules/$KVER" "$m"
 	done
 
-	# Apply rootfs overlay (remove dangling busybox symlink /sbin/init first)
-	rm -f "$RF/sbin/init"
+	# Apply rootfs overlay: install apk-unowned /sbin/a007-init AND copy to /sbin/init as fallback
 	cp -a --remove-destination "$REPO_ROOT/rootfs-overlay/." "$RF/"
-	sed -i "s|MODDIR=/lib/modules/6.16.12|MODDIR=/lib/modules/$KVER|g" "$RF/sbin/init"
-	chmod 755 "$RF/sbin/init" "$RF/usr/local/bin/a007-status" "$RF/usr/local/bin/wifi-connect"
+	rm -f "$RF/sbin/init"
+	cp -f "$RF/sbin/a007-init" "$RF/sbin/init"
+	chmod 755 "$RF/sbin/a007-init" "$RF/sbin/init" "$RF/usr/local/bin/a007-status" "$RF/usr/local/bin/wifi-connect"
 	chmod 644 "$RF/etc/fstab" "$RF/etc/a007.conf" "$RF/etc/apk/repositories"
 
 	# Build profile env inside image
@@ -251,7 +298,6 @@ EOF
 	ln -sf /usr/local/bin/a007-status "$RF/usr/bin/a007-status"
 	ln -sf /usr/local/bin/wifi-connect "$RF/usr/bin/wifi-connect"
 
-	# Ensure dhcpcd system user and chroot directory exist (zero warnings)
 	if ! grep -q '^dhcpcd:' "$RF/etc/passwd"; then
 		echo "dhcpcd:x:102:65533::/home/dhcpcd:/sbin/nologin" >> "$RF/etc/passwd"
 	fi
@@ -268,5 +314,8 @@ EOF
 fi
 
 # 8. Checksums
-(cd "$OUT_DIR" && sha256sum qcom-msm8928-asus-zb501kl.dtb "boot-zb501kl-${BUILD_PROFILE}.img" "initramfs-zb501kl-${BUILD_PROFILE}.cpio.gz" $([ -f "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz" ] && echo "zb501kl-rootfs-${BUILD_PROFILE}.tar.gz") $([ -f "zb501kl-pmos-${BUILD_PROFILE}.zip" ] && echo "zb501kl-pmos-${BUILD_PROFILE}.zip") > SHA256SUMS.txt)
+CHECKSUM_FILES="qcom-msm8928-asus-zb501kl.dtb boot-zb501kl-${BUILD_PROFILE}.img initramfs-zb501kl-${BUILD_PROFILE}.cpio.gz"
+[ -f "$OUT_DIR/zb501kl-rootfs-${BUILD_PROFILE}.tar.gz" ] && CHECKSUM_FILES="$CHECKSUM_FILES zb501kl-rootfs-${BUILD_PROFILE}.tar.gz"
+[ -f "$OUT_DIR/zb501kl-pmos-${BUILD_PROFILE}.zip" ] && CHECKSUM_FILES="$CHECKSUM_FILES zb501kl-pmos-${BUILD_PROFILE}.zip"
+(cd "$OUT_DIR" && sha256sum $CHECKSUM_FILES > SHA256SUMS.txt)
 cat "$OUT_DIR/SHA256SUMS.txt"

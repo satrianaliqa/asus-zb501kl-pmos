@@ -85,7 +85,17 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  	struct regulator_bulk_data supplies[OV5695_NUM_SUPPLIES];
  
  	struct v4l2_subdev	subdev;
-@@ -912,6 +922,28 @@
+@@ -823,7 +833,8 @@
+ 		*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
+ 	} else {
+ 		ov5695->cur_mode = mode;
+-		h_blank = mode->hts_def - mode->width;
++		h_blank = (ov5695->num_data_lanes == 1 ?
++			   mode->hts_def * 2 : mode->hts_def) - mode->width;
+ 		__v4l2_ctrl_modify_range(ov5695->hblank, h_blank,
+ 					 h_blank, 1, h_blank);
+ 		vblank_def = mode->vts_def - mode->height;
+@@ -912,6 +923,30 @@
  	if (ret)
  		return ret;
  
@@ -95,8 +105,10 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
 +			   OV5695_HTS_1_LANE_740 : OV5695_HTS_1_LANE_672;
 +
 +		/* 1296x972_regs enables streaming inside its array */
-+		ov5695_write_reg(ov5695->client, OV5695_REG_CTRL_MODE,
-+				 OV5695_REG_VALUE_08BIT, OV5695_MODE_SW_STANDBY);
++		ret = ov5695_write_reg(ov5695->client, OV5695_REG_CTRL_MODE,
++				       OV5695_REG_VALUE_08BIT, OV5695_MODE_SW_STANDBY);
++		if (ret)
++			return ret;
 +		ret = ov5695_write_reg(ov5695->client, OV5695_REG_MIPI_LANE_CTRL,
 +				       OV5695_REG_VALUE_08BIT, OV5695_MIPI_1_LANE_VAL);
 +		if (ret)
@@ -114,7 +126,7 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  	/* In case these controls are set before streaming */
  	ret = __v4l2_ctrl_handler_setup(&ov5695->ctrl_handler);
  	if (ret)
-@@ -985,7 +1017,7 @@
+@@ -985,7 +1020,7 @@
  
  	gpiod_set_value_cansleep(ov5695->reset_gpio, 0);
  
@@ -123,7 +135,17 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  
  	return 0;
  
-@@ -1263,6 +1295,24 @@
+@@ -1168,7 +1203,8 @@
+ 	v4l2_ctrl_new_std(handler, NULL, V4L2_CID_PIXEL_RATE,
+ 			  0, OV5695_PIXEL_RATE, 1, OV5695_PIXEL_RATE);
+ 
+-	h_blank = mode->hts_def - mode->width;
++	h_blank = (ov5695->num_data_lanes == 1 ?
++		   mode->hts_def * 2 : mode->hts_def) - mode->width;
+ 	ov5695->hblank = v4l2_ctrl_new_std(handler, NULL, V4L2_CID_HBLANK,
+ 				h_blank, h_blank, 1, h_blank);
+ 	if (ov5695->hblank)
+@@ -1263,6 +1299,24 @@
  
  	ov5695->client = client;
  	ov5695->cur_mode = &supported_modes[0];
@@ -148,3 +170,13 @@ Subject: [PATCH] clk/mmcc-msm8974: mclk0-3 mnd_width=8; media/ov5695: 1-lane & s
  
  	ov5695->xvclk = devm_clk_get(dev, "xvclk");
  	if (IS_ERR(ov5695->xvclk)) {
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -534,6 +534,7 @@
+ 
+ config VIDEO_OV5695
+ 	tristate "OmniVision OV5695 sensor support"
++	select V4L2_FWNODE
+ 	help
+ 	  This is a Video4Linux2 sensor driver for the OmniVision
+ 	  OV5695 camera.

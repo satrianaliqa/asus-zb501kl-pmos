@@ -12,6 +12,7 @@
 #include "msm8926.dtsi"
 #include "pm8226.dtsi"
 #include <dt-bindings/leds/common.h>
+#include <dt-bindings/reset/qcom,mmcc-msm8974.h>
 #include <dt-bindings/soc/qcom,apr.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
@@ -34,7 +35,7 @@
 	aliases {
 		mmc0 = &sdhc_1; /* SDC1 eMMC slot */
 		mmc1 = &sdhc_2; /* SDC2 SD card slot */
-		serial0 = &blsp1_uart2;
+		serial0 = &blsp1_uart3;
 	};
 
 	chosen {
@@ -85,7 +86,8 @@
 		spkr-vdd-gpios = <&pm8226_gpios 2 GPIO_ACTIVE_HIGH>;
 		audio-routing = "SPK_OUT", "EXT_VDD_SPKR",
 				"AMIC1", "MIC BIAS1 External",
-				"AMIC2", "MIC BIAS2 External";
+				"AMIC2", "MIC BIAS2 External",
+				"AMIC3", "MIC BIAS1 External";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -138,12 +140,15 @@
 
 	gpio-keys {
 		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_default>;
 
 		key-volume-up {
 			label = "Volume Up";
 			gpios = <&tlmm 106 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_VOLUMEUP>;
 			debounce-interval = <15>;
+			wakeup-source;
 		};
 	};
 
@@ -152,7 +157,7 @@
 		#size-cells = <1>;
 		ranges;
 
-		/* Exact memblock-remove hole 0x08000000 size 0x7500000 */
+		/* Exact memblock-remove hole 0x08000000 size 0x7500000 (mpss/mba reclaimed when modem disabled) */
 		mpss_region: mpss@8000000 {
 			reg = <0x08000000 0x5100000>;
 			no-map;
@@ -166,7 +171,11 @@
 		};
 
 		wcnss_region: wcnss@d200000 {
-			/* Full 10 MiB hole matching qcom-msm8226.dtsi & stock 0x08000000+0x7500000 */
+			/*
+			 * Full 10 MiB hole matching qcom-msm8226.dtsi & stock 0x08000000+0x7500000.
+			 * Also encloses stock qseecom secapp-region (0x0d980000..0x0dbd6000);
+			 * kept no-map so Linux never allocates over WCNSS PIL or TZ secapp.
+			 */
 			reg = <0x0d200000 0xa00000>;
 			no-map;
 		};
@@ -180,15 +189,10 @@
 		/*
 		 * MSM8226/MSM8928 TZ PIL carveout ends at 0x0f500000: place Venus
 		 * firmware in the 5 MiB tail after ADSP (0x0f000000..0x0f500000).
+		 * (Stock does not reserve 0x0f500000..0x0f9fffff — left free for RAM.)
 		 */
 		venus_region: venus@f000000 {
 			reg = <0x0f000000 0x500000>;
-			no-map;
-		};
-
-		/* Keep stock 0x0f500000..0x0f9fffff reserved so Linux never allocates over it */
-		reserved_venus_old@f500000 {
-			reg = <0x0f500000 0x500000>;
 			no-map;
 		};
 
@@ -228,25 +232,63 @@
 	/* Stock i2c@f9925000: liteon,ltr553@23, rt4532@22, as358a@3e, flash@37, nfc@0e */
 	clock-frequency = <400000>;
 	status = "okay";
+
+	/* Skyworks SKY81296 dual flash/torch LED driver (GPIO110 EN active-high) */
+	sky81296: led-controller@37 {
+		compatible = "skyworks,sky81296";
+		reg = <0x37>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sky81296_en_default>;
+		enable-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* FL1 (reg 0x04 BIT(0), reg 0x03 bits[3:0]) -> front camera flash LED */
+		flash_front: led@0 {
+			reg = <0>;
+			color = <LED_COLOR_ID_WHITE>;
+			function = LED_FUNCTION_TORCH;
+			label = "white:torch-front";
+			max-brightness = <8>;
+		};
+
+		/* FL2 (reg 0x04 BIT(4), reg 0x03 bits[7:4]) -> rear camera flash LED */
+		flash_rear: led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_WHITE>;
+			function = LED_FUNCTION_TORCH;
+			label = "white:torch-rear";
+			max-brightness = <8>;
+		};
+	};
 };
 
 &blsp1_i2c5 {
-	/* Stock i2c@f9927000: goodix,gt915l@14 touchscreen */
+	/* Stock i2c@f9927000: goodix,gt915l@14 touchscreen (disabled on headless broken-LCD unit) */
 	clock-frequency = <400000>;
-	status = "okay";
+	status = "disabled";
 };
 
-&blsp1_uart2 {
+&blsp1_uart3 {
+	/* Stock blsp1_uart2 @ 0xf991f000 (IRQ 109) is mainline blsp1_uart3; avoids GPIO5 collision */
 	status = "okay";
 };
 
 &cci {
 	/* Share gpio26 cam_mclk0 mux here so both ov5695 and ov13850 avoid -EBUSY */
 	pinctrl-0 = <&cci_default &cam_mclk0_default>;
+	pinctrl-1 = <&cci_sleep &cam_mclk0_sleep>;
 	status = "okay";
 };
 
 &cci_i2c0 {
+	/* Rear camera VCM autofocus actuator (stock qcom,actuator@18 -> 7-bit 0x0c, DW9714/DW9716) */
+	dw9714: lens@c {
+		compatible = "dongwoon,dw9714";
+		reg = <0x0c>;
+		vcc-supply = <&pm8226_l15>;
+	};
+
 	/* Rear camera: OmniVision OV13850 (13 MP, 4-lane CSI2 on CSIPHY0/CSID0; LN0/2/3/4 data, LN1 clk; stock mask=0x1f) */
 	ov13850: camera@10 {
 		compatible = "ovti,ov13850";
@@ -260,6 +302,11 @@
 		avdd-supply = <&pm8226_l28>;
 		dovdd-supply = <&pm8226_l27>;
 		dvdd-supply = <&pm8226_l5>;
+
+		rotation = <90>;
+		orientation = <1>;
+		/* flash-leds omitted: leds-sky81296 is plain leds-class (no v4l2-flash subdev) */
+		lens-focus = <&dw9714>;
 
 		port {
 			ov13850_ep: endpoint {
@@ -284,6 +331,10 @@
 		avdd-supply = <&cam1_2v8_reg>;
 		dovdd-supply = <&cam1_1v8_reg>;
 		dvdd-supply = <&pm8226_l5>;
+
+		rotation = <270>;
+		orientation = <0>;
+		/* flash-leds omitted: leds-sky81296 is plain leds-class (no v4l2-flash subdev) */
 
 		port {
 			ov5695_ep: endpoint {
@@ -352,29 +403,30 @@
 		opp-microvolt = <1150000>;
 	};
 
+	/* Intermediate turbo OPPs raised slightly for slow-bin (PVS 0) silicon headroom */
 	opp-998400000 {
 		opp-hz = /bits/ 64 <998400000>;
-		opp-microvolt = <1250000>;
+		opp-microvolt = <1280000>;
 	};
 
 	opp-1094400000 {
 		opp-hz = /bits/ 64 <1094400000>;
-		opp-microvolt = <1280000>;
+		opp-microvolt = <1300000>;
 	};
 
 	opp-1190400000 {
 		opp-hz = /bits/ 64 <1190400000>;
-		opp-microvolt = <1300000>;
+		opp-microvolt = <1320000>;
 	};
 
 	opp-1305600000 {
 		opp-hz = /bits/ 64 <1305600000>;
-		opp-microvolt = <1320000>;
+		opp-microvolt = <1340000>;
 	};
 
 	opp-1344000000 {
 		opp-hz = /bits/ 64 <1344000000>;
-		opp-microvolt = <1340000>;
+		opp-microvolt = <1350000>;
 	};
 
 	opp-1401600000 {
@@ -522,8 +574,10 @@
 		};
 
 		pm8226_l3: l3 {
-			regulator-min-microvolt = <750000>;
+			/* Keep VDD_MX >= 1.2875V (pronto_v2 & CPU turbo SRAM margin) and never drop */
+			regulator-min-microvolt = <1287500>;
 			regulator-max-microvolt = <1337500>;
+			regulator-always-on;
 		};
 
 		pm8226_l4: l4 {
@@ -534,6 +588,7 @@
 		pm8226_l5: l5 {
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l6: l6 {
@@ -562,6 +617,7 @@
 		pm8226_l10: l10 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l12: l12 {
@@ -577,23 +633,27 @@
 		pm8226_l15: l15 {
 			regulator-min-microvolt = <2800000>;
 			regulator-max-microvolt = <2800000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l16: l16 {
-			/* Match live Android 6 8226_l16 = 3.0V (prevent 3.3V spike on WCN3620 PA) */
+			/* Match stock_dtb2.dts 8226_l16 (3.00-3.35V, init 3.30V) for WCN3620 PA */
 			regulator-min-microvolt = <3000000>;
-			regulator-max-microvolt = <3000000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l17: l17 {
 			/* Mainline sdhci_set_power_noreg rejects 3.1V (0x13); use 2.95V like peregrine/memul */
 			regulator-min-microvolt = <2950000>;
 			regulator-max-microvolt = <2950000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l18: l18 {
 			regulator-min-microvolt = <2950000>;
 			regulator-max-microvolt = <2950000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l19: l19 {
@@ -604,6 +664,7 @@
 		pm8226_l20: l20 {
 			regulator-min-microvolt = <3075000>;
 			regulator-max-microvolt = <3075000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l21: l21 {
@@ -623,8 +684,10 @@
 		};
 
 		pm8226_l24: l24 {
+			/* Strictly clamped to 1.30-1.35V to protect WCN3620 RF analog rail */
 			regulator-min-microvolt = <1300000>;
 			regulator-max-microvolt = <1350000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_l25: l25 {
@@ -645,6 +708,7 @@
 		pm8226_l28: l28 {
 			regulator-min-microvolt = <2850000>;
 			regulator-max-microvolt = <2850000>;
+			regulator-allow-set-load;
 		};
 
 		pm8226_lvs1: lvs1 {
@@ -686,6 +750,9 @@
 
 	bus-width = <8>;
 	non-removable;
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&sdhc1_default_state>;
+	pinctrl-1 = <&sdhc1_sleep_state>;
 
 	status = "okay";
 };
@@ -696,8 +763,9 @@
 
 	bus-width = <4>;
 	cd-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
-	pinctrl-names = "default";
+	pinctrl-names = "default", "sleep";
 	pinctrl-0 = <&sdhc2_default_state &sdhc2_cd_default>;
+	pinctrl-1 = <&sdhc2_sleep_state &sdhc2_cd_default>;
 
 	status = "okay";
 };
@@ -805,7 +873,7 @@
 			 <&mmcc VENUS0_AXI_CLK>,
 			 <&mmcc VENUS0_VCODEC0_CLK>;
 		clock-names = "iface", "bus", "tbu";
-		resets = <&mmcc 2>; /* VENUS0_RESET */
+		resets = <&mmcc VENUS0_RESET>;
 		qcom,iommu-secure-id = <0>;
 
 		/* venus_ns (CB0 at 0xfdc8c000) */
@@ -1004,6 +1072,7 @@
 
 &smbb {
 	/* Verified from stock_dtb2.dts: Hydra 2650mAh 4.38V (safe cap 4.35V / 1.5A) */
+	qcom,disable-dc;
 	qcom,fast-charge-safe-current = <1500000>;
 	qcom,fast-charge-current-limit = <1500000>;
 	qcom,fast-charge-safe-voltage = <4350000>;
@@ -1038,6 +1107,41 @@
 		bias-disable;
 	};
 
+	cam_mclk0_sleep: cam-mclk0-sleep-state {
+		pins = "gpio26";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	sdhc1_sleep_state: sdhc1-sleep-state {
+		clk-pins {
+			pins = "sdc1_clk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		cmd-data-pins {
+			pins = "sdc1_cmd", "sdc1_data";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
+	sdhc2_sleep_state: sdhc2-sleep-state {
+		clk-pins {
+			pins = "sdc2_clk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		cmd-data-pins {
+			pins = "sdc2_cmd", "sdc2_data";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+
 	sdhc2_cd_default: sdhc2-cd-default-state {
 		pins = "gpio38";
 		function = "gpio";
@@ -1045,11 +1149,32 @@
 		bias-pull-up;
 	};
 
+	vol_up_default: vol-up-default-state {
+		pins = "gpio106";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	sky81296_en_default: sky81296-en-default-state {
+		pins = "gpio110";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
 	wcnss_pin_a: wcnss-pin-active-state {
 		pins = "gpio40", "gpio41", "gpio42", "gpio43", "gpio44";
 		function = "wlan";
 		drive-strength = <6>;
 		bias-pull-down;
+	};
+};
+
+/* Match stock ZB501KL sdc2_clk 16 mA active drive strength for microSD UHS-I */
+&sdhc2_default_state {
+	clk-pins {
+		drive-strength = <16>;
 	};
 };
 
@@ -1063,16 +1188,42 @@
 	extcon = <&smbb>;
 	v1p8-supply = <&pm8226_l10>;
 	v3p3-supply = <&pm8226_l20>;
+	/* Stock ZB501KL HS-USB eye-diagram tuning (stock_dtb2.dts qcom,hsusb-otg-phy-init-seq) */
+	qcom,init-seq = /bits/ 8 <0x0 0x44 0x1 0x68 0x2 0x22 0x3 0x0f>;
 };
 
 /*
- * Expose remaining MSM8928 TSENS die sensors for complete thermal telemetry
- * (cpu0-thermal uses tsens 5, cpu1-thermal uses tsens 2 in qcom-msm8226.dtsi).
+ * MSM8928 ZB501KL thermal mapping (verified from stock_dtb2.dts qcom,cpu-sensors):
+ *   cpu0/cpu1 -> tsens 5 (cpu0-thermal in qcom-msm8226.dtsi)
+ *   cpu2/cpu3 -> tsens 1 (override cpu1-thermal from tsens 2 to tsens 1!)
+ *   remaining tsens 0, 2, 3, 4 exposed with critical-only trips.
+ * Also add passive cooling-maps on pm8226-thermal (105 C trip -> throttle CPUs).
  */
 / {
 	thermal-zones {
+		pm8226-thermal {
+			cooling-maps {
+				map0 {
+					trip = <&pm8226_trip0>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+
+			trips {
+				pm8226_trip0: trip0 {
+				};
+			};
+		};
+
+		cpu1-thermal {
+			thermal-sensors = <&tsens 1>;
+		};
+
 		tsens0-thermal {
-			polling-delay-passive = <500>;
+			polling-delay-passive = <0>;
 			polling-delay = <2000>;
 			thermal-sensors = <&tsens 0>;
 
@@ -1085,13 +1236,13 @@
 			};
 		};
 
-		tsens1-thermal {
-			polling-delay-passive = <500>;
+		tsens2-thermal {
+			polling-delay-passive = <0>;
 			polling-delay = <2000>;
-			thermal-sensors = <&tsens 1>;
+			thermal-sensors = <&tsens 2>;
 
 			trips {
-				tsens1_crit: trip0 {
+				tsens2_crit: trip0 {
 					temperature = <110000>;
 					hysteresis = <2000>;
 					type = "critical";
@@ -1100,7 +1251,7 @@
 		};
 
 		tsens3-thermal {
-			polling-delay-passive = <500>;
+			polling-delay-passive = <0>;
 			polling-delay = <2000>;
 			thermal-sensors = <&tsens 3>;
 
@@ -1114,7 +1265,7 @@
 		};
 
 		tsens4-thermal {
-			polling-delay-passive = <500>;
+			polling-delay-passive = <0>;
 			polling-delay = <2000>;
 			thermal-sensors = <&tsens 4>;
 

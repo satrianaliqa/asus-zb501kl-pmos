@@ -9,7 +9,7 @@ on:
         default: "sync: promote verified dev changes to main"
         type: string
       release_tag:
-        description: "Optional git tag to create on main (e.g. v1.0.0)"
+        description: "Optional git tag to create on main (e.g. v1.4-prod)"
         required: false
         default: ""
         type: string
@@ -35,7 +35,7 @@ jobs:
       - name: Install validation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y device-tree-compiler gcc
+          sudo apt-get install -y device-tree-compiler gcc python3
 
       - name: Configure git bot identity
         run: |
@@ -51,7 +51,7 @@ jobs:
           git read-tree --reset -u origin/dev
           git rm -rf --ignore-unmatch bug-report research
 
-      - name: Pre-promotion gate (DTS compile, shell syntax, secret/blob guard)
+      - name: Pre-promotion gate (DTS compile, shell/Python syntax, secret/blob guard)
         run: |
           set -eu
           # 1. Verify dev-only directories are absent
@@ -62,36 +62,46 @@ jobs:
           chmod +x scripts/*.sh scripts/*.py
           ./scripts/build-dtb.sh /tmp/ci-gate-dtb
 
-          # 3. Verify shell syntax on all scripts & overlays
-          for f in initramfs-overlay/init rootfs-overlay/sbin/init rootfs-overlay/usr/local/bin/* scripts/*.sh; do
-            echo "Checking syntax: $f"
+          # 3. Verify shell & Python syntax on all scripts, overlays & TWRP installer
+          for f in initramfs-overlay/init rootfs-overlay/sbin/a007-init rootfs-overlay/usr/local/bin/* twrp/update-binary scripts/*.sh; do
+            echo "Checking sh syntax: $f"
             sh -n "$f"
           done
+          python3 -m py_compile scripts/*.py
 
-          # 4. Guard against proprietary blobs or real credentials
-          BAD=$(git ls-files | grep -E '\.(fw|mdt|b0[0-9]|img|apk|dtb)$|WCNSS_|wifi\.conf$' || true)
+          # 4. Guard against proprietary blobs or real credentials/keys
+          BAD=$(git ls-files | grep -E '\.(fw|mdt|mbn|elf|bin|b[0-9][0-9]|img|apk|dtb)$|WCNSS_|wifi\.conf$|dropbear_.*_host_key$' || true)
           if [ -n "$BAD" ]; then
-            echo "ERROR: Forbidden binary/proprietary files staged:" >&2
+            echo "ERROR: Forbidden binary/proprietary/key files staged:" >&2
             echo "$BAD" >&2
             exit 1
           fi
           rm -rf /tmp/ci-gate-dtb
 
-      - name: Commit & push main (if changed)
+      - name: Commit & push main (and optional tag)
         env:
           COMMIT_MSG: ${{ inputs.commit_message }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -eu
-          if git diff --cached --quiet; then
-            echo "main is already identical to filtered dev (no changes to commit)."
-            git reset --merge || true
-            exit 0
+          if [ -n "$RELEASE_TAG" ]; then
+            case "$RELEASE_TAG" in
+              *[!A-Za-z0-9._-]*|"")
+                echo "ERROR: Invalid release_tag '$RELEASE_TAG'" >&2
+                exit 1
+                ;;
+            esac
           fi
-          git commit -m "$COMMIT_MSG"
-          git push origin main
+          if git diff --cached --quiet; then
+            echo "main is already identical to filtered dev (no commit needed)."
+            git reset --merge || true
+          else
+            git commit -m "$COMMIT_MSG"
+            git push origin main
+            echo "Successfully synced dev -> main (CI-Build Main will start automatically)."
+          fi
           if [ -n "$RELEASE_TAG" ]; then
             git tag -a "$RELEASE_TAG" -m "$COMMIT_MSG"
             git push origin "$RELEASE_TAG"
+            echo "Created and pushed tag $RELEASE_TAG."
           fi
-          echo "Successfully synced dev -> main (CI-Build Main will start automatically)."
