@@ -81,6 +81,7 @@ grep -q "qcom,msm8226-sndcard" "$KSRC/sound/soc/qcom/msm8226.c" \
 grep -q "&slimbus->dev" "$KSRC/drivers/base/regmap/regmap-slimbus.c" \
 	|| { echo "ERROR: 0010-audio-msm8226-wcd9306.patch (regmap-slimbus fix) failed!" >&2; exit 1; }
 grep -q "OV13850_MIPI_4_LANE_VAL" "$KSRC/drivers/media/i2c/ov13850.c" \
+	&& grep -q "{0x4601, 0x20}" "$KSRC/drivers/media/i2c/ov13850.c" \
 	|| { echo "ERROR: 0011-ov13850-camera-driver.patch failed!" >&2; exit 1; }
 grep -q "adreno_mdss_available" "$KSRC/drivers/gpu/drm/msm/adreno/adreno_device.c" \
 	|| { echo "ERROR: 0012-drm-msm-headless-adreno.patch failed!" >&2; exit 1; }
